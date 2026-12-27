@@ -1,6 +1,7 @@
 package com.streamrelay.torrent.ui.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -48,12 +49,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,7 +77,17 @@ import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayProgressBar
 import com.streamrelay.torrent.ui.theme.RelayTextField
-import com.streamrelay.torrent.ui.theme.SheetDragHandle
+import com.streamrelay.torrent.ui.theme.GlassBorder
+import com.streamrelay.torrent.ui.theme.RelayBottomSheet
+import com.streamrelay.torrent.ui.theme.RelaySectionHeader
+import com.streamrelay.torrent.ui.theme.RelayEmptyState
+import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 
 @Composable
 fun LibraryScreen(
@@ -178,18 +187,14 @@ fun LibraryScreen(
                         val tracks = AudioTrackCodec.decode(activeBook.tracksJson)
                         if (tracks.size > 1) {
                             item(key = "chapters_header") {
-                                Text(
-                                    text = "Chapters (${tracks.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = RelayColors.TextPrimary,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
+                                RelaySectionHeader(title = "Chapters", trailing = "${tracks.size}")
                             }
                             items(tracks, key = { "${activeBook.id}:ch:${it.fileIndex}" }) { track ->
                                 val idx = tracks.indexOf(track)
                                 val isCurrent = idx == state.playerState.currentTrackIndex
                                 Surface(
                                     color = if (isCurrent) RelayColors.AmberSoft else RelayColors.SurfaceCard,
+                                    border = GlassBorder,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -234,12 +239,7 @@ fun LibraryScreen(
                         }
                     } else if (state.nowPlayingBooks.isNotEmpty()) {
                         item {
-                            Text(
-                                text = "In Progress",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = RelayColors.TextPrimary,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
+                            RelaySectionHeader(title = "In Progress")
                         }
                         items(state.nowPlayingBooks, key = { it.id }) { book ->
                             LibraryBookCard(
@@ -312,6 +312,7 @@ fun LibraryScreen(
                             val book = state.booksById[mark.audiobookId]
                             Surface(
                                 color = RelayColors.SurfaceCard,
+                                border = GlassBorder,
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -399,12 +400,37 @@ private fun FullPlayerHeroCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
+            .border(GlassBorder, RoundedCornerShape(24.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(RelayColors.SurfaceHigh, RelayColors.SurfaceCard, RelayColors.SurfaceLow)
+                    colors = listOf(RelayColors.SurfaceHigh, RelayColors.SurfaceCard)
                 )
             )
     ) {
+        // Frosted backdrop: a tiny decode of the cover, stretched so it reads as a blur on every API level.
+        playerState.currentCoverUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            val context = LocalPlatformContext.current
+            val request = remember(url, context) {
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .size(32)
+                    .precision(Precision.EXACT)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.6f,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Brush.verticalGradient(listOf(Color(0x660B0C10), Color(0xD90B0C10))))
+            )
+        }
+
         val isWide = maxWidth >= 600.dp
         val controlsBlock: @Composable (Modifier) -> Unit = { mod ->
             Column(
@@ -617,8 +643,10 @@ private fun FullPlayerHeroCard(
                     url = playerState.currentCoverUrl,
                     contentDescription = playerState.currentBookTitle,
                     cornerRadius = 18.dp,
-                    iconSize = 44.dp,
-                    modifier = Modifier.size(128.dp)
+                    iconSize = 64.dp,
+                    modifier = Modifier
+                        .size(208.dp)
+                        .shadow(18.dp, RoundedCornerShape(18.dp))
                 )
                 controlsBlock(Modifier.fillMaxWidth())
             }
@@ -682,6 +710,7 @@ private fun LibraryBookCard(
 
     Surface(
         color = RelayColors.SurfaceCard,
+        border = GlassBorder,
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -697,7 +726,7 @@ private fun LibraryBookCard(
                 contentDescription = book.title,
                 cornerRadius = 12.dp,
                 iconSize = 26.dp,
-                modifier = Modifier.size(width = 64.dp, height = 84.dp)
+                modifier = Modifier.size(width = 72.dp, height = 104.dp)
             )
 
             Column(
@@ -820,53 +849,29 @@ private fun EmptyShelfCard(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
-    Surface(
-        color = RelayColors.SurfaceCard,
-        shape = RoundedCornerShape(24.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(RelayColors.AmberSoft),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.Headphones,
-                    contentDescription = null,
-                    tint = RelayColors.Amber,
-                    modifier = Modifier.size(26.dp)
+    val action: (@Composable () -> Unit)? = if (actionLabel != null && onAction != null) {
+        {
+            Button(
+                onClick = onAction,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RelayColors.Amber,
+                    contentColor = RelayColors.OnAmber
                 )
-            }
-            Text(title, style = MaterialTheme.typography.titleMedium, color = RelayColors.TextPrimary)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = RelayColors.TextSecondary
-            )
-            if (actionLabel != null && onAction != null) {
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = onAction,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RelayColors.Amber,
-                        contentColor = RelayColors.OnAmber
-                    )
-                ) {
-                    Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(actionLabel)
-                }
+            ) {
+                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(actionLabel)
             }
         }
-    }
+    } else null
+
+    RelayEmptyState(
+        icon = Icons.Filled.Headphones,
+        title = title,
+        subtitle = subtitle,
+        action = action
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -879,12 +884,7 @@ private fun AddBookmarkSheet(
     var label by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

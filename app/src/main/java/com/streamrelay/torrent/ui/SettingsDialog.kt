@@ -18,13 +18,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +36,8 @@ import com.streamrelay.torrent.data.local.UserPrefs
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayTextField
-import com.streamrelay.torrent.ui.theme.SheetDragHandle
+import com.streamrelay.torrent.ui.theme.GlassBorder
+import com.streamrelay.torrent.ui.theme.RelayBottomSheet
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,12 +58,7 @@ fun SettingsDialog(
     var country by remember(prefs.discoverCountry) { mutableStateOf(prefs.discoverCountry) }
     var newChannelTitle by remember { mutableStateOf("") }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -82,6 +76,7 @@ fun SettingsDialog(
             // Audiobook Sources
             Surface(
                 color = RelayColors.SurfaceCard,
+                border = GlassBorder,
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -160,6 +155,7 @@ fun SettingsDialog(
             // Discover Region
             Surface(
                 color = RelayColors.SurfaceCard,
+                border = GlassBorder,
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -191,6 +187,7 @@ fun SettingsDialog(
             // Default Telegram Channel
             Surface(
                 color = RelayColors.SurfaceCard,
+                border = GlassBorder,
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {

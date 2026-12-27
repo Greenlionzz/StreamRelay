@@ -45,10 +45,8 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -68,7 +66,10 @@ import com.streamrelay.torrent.ui.theme.RelayBadgePill
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayTextField
-import com.streamrelay.torrent.ui.theme.SheetDragHandle
+import com.streamrelay.torrent.ui.theme.GlassBorder
+import com.streamrelay.torrent.ui.theme.RelayBottomSheet
+import com.streamrelay.torrent.ui.theme.RelaySectionHeader
+import com.streamrelay.torrent.ui.theme.RelayEmptyState
 
 @Composable
 fun DiscoverScreen(
@@ -200,37 +201,26 @@ fun DiscoverScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
-                        color = RelayColors.SurfaceCard,
-                        shape = RoundedCornerShape(22.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = state.error,
-                                color = RelayColors.Coral,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Button(
-                                onClick = onRefresh,
-                                shape = CircleShape
-                            ) {
+                    RelayEmptyState(
+                        icon = Icons.Filled.Refresh,
+                        title = "Couldn't load audiobooks",
+                        subtitle = state.error,
+                        tint = RelayColors.Coral,
+                        action = {
+                            Button(onClick = onRefresh, shape = CircleShape) {
                                 Text("Retry")
                             }
                         }
-                    }
+                    )
                 }
             }
 
             state.books.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "No audiobooks found.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = RelayColors.TextSecondary
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    RelayEmptyState(
+                        icon = Icons.Filled.Search,
+                        title = "No audiobooks found",
+                        subtitle = "Try another title, author or genre."
                     )
                 }
             }
@@ -238,34 +228,20 @@ fun DiscoverScreen(
             else -> {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 156.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            Text(
-                                text = if (state.selectedGenreLabel == "Top Charts" && state.query.isBlank()) {
-                                    "Trending Audiobooks"
-                                } else {
-                                    state.selectedGenreLabel
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                color = RelayColors.TextPrimary
-                            )
-                            Text(
-                                text = "${state.books.size} titles",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RelayColors.TextTertiary
-                            )
-                        }
+                        RelaySectionHeader(
+                            title = if (state.selectedGenreLabel == "Top Charts" && state.query.isBlank()) {
+                                "Trending Audiobooks"
+                            } else {
+                                state.selectedGenreLabel
+                            },
+                            trailing = "${state.books.size} titles"
+                        )
                     }
                     items(state.books, key = { it.id }) { book ->
                         DiscoverBookCard(book = book, onClick = { onBookClick(book) })
@@ -281,69 +257,77 @@ private fun DiscoverBookCard(
     book: DiscoverBook,
     onClick: () -> Unit
 ) {
-    Column(
+    Surface(
+        color = RelayColors.SurfaceCard,
+        border = GlassBorder,
+        shape = RoundedCornerShape(20.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(18.dp))
-                .background(RelayColors.SurfaceCard)
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            CoverImage(
-                url = book.coverUrl,
-                contentDescription = book.title,
-                cornerRadius = 18.dp,
-                iconSize = 36.dp,
-                modifier = Modifier.fillMaxSize()
-            )
-            // Subtle bottom gradient vignette so genre badge always reads crisply
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xAA0B0C10))
-                        )
-                    )
-            )
-            book.genre?.takeIf { it.isNotBlank() }?.let { genre ->
-                RelayBadgePill(
-                    text = genre,
-                    containerColor = Color(0xB80B0C10),
-                    contentColor = RelayColors.TextPrimary,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(RelayColors.SurfaceCard)
+            ) {
+                CoverImage(
+                    url = book.coverUrl,
+                    contentDescription = book.title,
+                    cornerRadius = 14.dp,
+                    iconSize = 36.dp,
+                    modifier = Modifier.fillMaxSize()
                 )
+                // Subtle bottom gradient vignette so genre badge always reads crisply
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color(0xAA0B0C10))
+                            )
+                        )
+                )
+                book.genre?.takeIf { it.isNotBlank() }?.let { genre ->
+                    RelayBadgePill(
+                        text = genre,
+                        containerColor = Color(0xB80B0C10),
+                        contentColor = RelayColors.TextPrimary,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                    )
+                }
             }
-        }
-        Column(
-            modifier = Modifier.padding(horizontal = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = book.title,
-                style = MaterialTheme.typography.titleSmall,
-                color = RelayColors.TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (book.author.isNotBlank()) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
-                    text = book.author,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = RelayColors.TextSecondary,
-                    maxLines = 1,
+                    text = book.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = RelayColors.TextPrimary,
+                    minLines = 2,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (book.author.isNotBlank()) {
+                    Text(
+                        text = book.author,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RelayColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -357,12 +341,7 @@ private fun BookDetailSheet(
     onSaveWantToRead: () -> Unit,
     onFindMagnet: () -> Unit
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -418,6 +397,7 @@ private fun BookDetailSheet(
             if (!book.summary.isNullOrBlank()) {
                 Surface(
                     color = RelayColors.SurfaceCard,
+                    border = GlassBorder,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -480,12 +460,7 @@ fun SourceResultsSheet(
     onSelect: (SourceResult) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -591,6 +566,7 @@ fun SourceResultsSheet(
                             val isResolving = resolvingUrl == result.detailUrl
                             Surface(
                                 color = RelayColors.SurfaceCard,
+                                border = GlassBorder,
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {

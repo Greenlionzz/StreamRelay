@@ -13,16 +13,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * StreamRelay Obsidian + Warm Amber palette.
- * Deliberately borderless: depth comes from layered tonal surfaces instead of solid outlines.
+ * StreamRelay Obsidian + Warm Amber palette, frosted glass edition.
+ * Surfaces are translucent white tints over [glassBackground], edged with [GlassBorder].
  */
 object RelayColors {
     val Obsidian = Color(0xFF0B0C10)
     val SurfaceBase = Color(0xFF0F1117)
-    val SurfaceLow = Color(0xFF14161E)
-    val SurfaceCard = Color(0xFF191C26)
-    val SurfaceHigh = Color(0xFF222633)
-    val SurfaceHighest = Color(0xFF2B3040)
+    val SurfaceLow = Color(0xF2141824)
+    val SurfaceCard = Color(0x14FFFFFF)
+    val SurfaceHigh = Color(0x1FFFFFFF)
+    val SurfaceHighest = Color(0x2EFFFFFF)
 
     val Amber = Color(0xFFF5A623)
     val AmberSoft = Color(0x2EF5A623)
@@ -38,8 +38,8 @@ object RelayColors {
     val CoralSoft = Color(0x26F87171)
 
     val TextPrimary = Color(0xFFF3F4F6)
-    val TextSecondary = Color(0xFFA3AAB8)
-    val TextTertiary = Color(0xFF6F7788)
+    val TextSecondary = Color(0xFFB4BBCA)
+    val TextTertiary = Color(0xFF8089A0)
 }
 
 private val StreamRelayColorScheme = darkColorScheme(
@@ -59,13 +59,13 @@ private val StreamRelayColorScheme = darkColorScheme(
     onBackground = RelayColors.TextPrimary,
     surface = RelayColors.SurfaceBase,
     onSurface = RelayColors.TextPrimary,
-    surfaceVariant = RelayColors.SurfaceHigh,
+    surfaceVariant = Color(0xFF222633),
     onSurfaceVariant = RelayColors.TextSecondary,
     surfaceContainerLowest = RelayColors.Obsidian,
-    surfaceContainerLow = RelayColors.SurfaceLow,
-    surfaceContainer = RelayColors.SurfaceCard,
-    surfaceContainerHigh = RelayColors.SurfaceHigh,
-    surfaceContainerHighest = RelayColors.SurfaceHighest,
+    surfaceContainerLow = Color(0xFF14161E),
+    surfaceContainer = Color(0xFF191C26),
+    surfaceContainerHigh = Color(0xFF222633),
+    surfaceContainerHighest = Color(0xFF2B3040),
     error = RelayColors.Coral,
     onError = Color(0xFF2A0909),
     errorContainer = RelayColors.CoralSoft,

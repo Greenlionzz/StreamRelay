@@ -90,6 +90,9 @@ import com.streamrelay.torrent.ui.theme.CoverImage
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayProgressBar
 import kotlinx.coroutines.launch
+import com.streamrelay.torrent.ui.theme.GlassBorder
+import com.streamrelay.torrent.ui.theme.glassBackground
+import com.streamrelay.torrent.ui.theme.RelayEmptyState
 
 enum class AppTab(val label: String, val icon: ImageVector) {
     DISCOVER("Discover", Icons.Filled.Explore),
@@ -399,27 +402,11 @@ fun StreamRelayAppNav(
                             modifier = Modifier.fillMaxSize().padding(24.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Surface(
-                                color = RelayColors.SurfaceCard,
-                                shape = RoundedCornerShape(24.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(28.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "No active torrent streams",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = RelayColors.TextPrimary
-                                    )
-                                    Text(
-                                        text = "Find an audiobook in Discover or tap Add Torrent.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = RelayColors.TextSecondary
-                                    )
-                                }
-                            }
+                            RelayEmptyState(
+                                icon = Icons.Filled.SwapVert,
+                                title = "No active torrent streams",
+                                subtitle = "Find an audiobook in Discover or tap Add Torrent."
+                            )
                         }
                     } else {
                         LazyVerticalGrid(
@@ -450,14 +437,14 @@ fun StreamRelayAppNav(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(RelayColors.Obsidian)
+            .glassBackground()
     ) {
         val useRail = maxWidth >= 840.dp
 
         if (useRail) {
             Row(modifier = Modifier.fillMaxSize()) {
                 NavigationRail(
-                    containerColor = RelayColors.SurfaceBase,
+                    containerColor = RelayColors.SurfaceCard,
                     contentColor = RelayColors.TextSecondary,
                     header = {
                         Box(
@@ -495,11 +482,11 @@ fun StreamRelayAppNav(
                 }
 
                 Scaffold(
-                    containerColor = RelayColors.Obsidian,
+                    containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     topBar = {
                         TopAppBar(
-                            colors = TopAppBarDefaults.topAppBarColors(containerColor = RelayColors.Obsidian),
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                             title = {
                                 Text(
                                     buildAnnotatedString {
@@ -558,11 +545,11 @@ fun StreamRelayAppNav(
             }
         } else {
             Scaffold(
-                containerColor = RelayColors.Obsidian,
+                containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
                     TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = RelayColors.Obsidian),
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                         title = {
                             Text(
                                 buildAnnotatedString {
@@ -594,7 +581,6 @@ fun StreamRelayAppNav(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(RelayColors.SurfaceBase)
                             .navigationBarsPadding()
                     ) {
                         if (showMiniPlayer) {
@@ -613,25 +599,32 @@ fun StreamRelayAppNav(
                                 )
                             }
                         }
-                        NavigationBar(
-                            containerColor = RelayColors.SurfaceBase,
-                            contentColor = RelayColors.TextSecondary,
-                            tonalElevation = 0.dp
+                        Surface(
+                            color = RelayColors.SurfaceCard,
+                            border = GlassBorder,
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
                         ) {
-                            AppTab.entries.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = currentTab == tab,
-                                    onClick = { currentTab = tab },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = RelayColors.OnAmber,
-                                        selectedTextColor = RelayColors.Amber,
-                                        indicatorColor = RelayColors.Amber,
-                                        unselectedIconColor = RelayColors.TextTertiary,
-                                        unselectedTextColor = RelayColors.TextTertiary
+                            NavigationBar(
+                                containerColor = Color.Transparent,
+                                contentColor = RelayColors.TextSecondary,
+                                tonalElevation = 0.dp
+                            ) {
+                                AppTab.entries.forEach { tab ->
+                                    NavigationBarItem(
+                                        selected = currentTab == tab,
+                                        onClick = { currentTab = tab },
+                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = RelayColors.OnAmber,
+                                            selectedTextColor = RelayColors.Amber,
+                                            indicatorColor = RelayColors.Amber,
+                                            unselectedIconColor = RelayColors.TextTertiary,
+                                            unselectedTextColor = RelayColors.TextTertiary
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
@@ -660,6 +653,7 @@ private fun MiniPlayerBar(
 
     Surface(
         color = RelayColors.SurfaceHigh,
+        border = GlassBorder,
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()

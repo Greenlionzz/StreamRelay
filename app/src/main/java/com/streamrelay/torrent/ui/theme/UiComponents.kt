@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import androidx.compose.foundation.border
 
 /** Borderless tonal input field — zero solid outline strokes. */
 @Composable
@@ -78,7 +79,7 @@ fun RelayTextField(
         colors = TextFieldDefaults.colors(
             focusedContainerColor = containerColor,
             unfocusedContainerColor = containerColor,
-            disabledContainerColor = containerColor.copy(alpha = 0.5f),
+            disabledContainerColor = containerColor.copy(alpha = containerColor.alpha * 0.5f),
             focusedIndicatorColor = Color.Transparent,
             unfocusedIndicatorColor = Color.Transparent,
             disabledIndicatorColor = Color.Transparent,
@@ -115,6 +116,7 @@ fun RelayPillChip(
         color = bg,
         contentColor = fg,
         shape = CircleShape,
+        border = if (selected) null else GlassBorder,
         modifier = modifier
             .clip(CircleShape)
             .clickable(onClick = onClick)
@@ -209,6 +211,7 @@ fun CoverImage(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
+            .border(GlassBorder, RoundedCornerShape(cornerRadius))
             .background(
                 Brush.linearGradient(
                     colors = listOf(RelayColors.SurfaceHigh, RelayColors.SurfaceCard)
