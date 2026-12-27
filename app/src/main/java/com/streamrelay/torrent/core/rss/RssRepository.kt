@@ -107,9 +107,94 @@ class RssRepository(
         errors
     }
 
+    /**
+     * Fetches page [page] (>= 2) of a WordPress / AudioBookBay RSS feed and returns how many
+     * genuinely new items were inserted into Room.
+     */
+    suspend fun loadMorePage(feedId: String, page: Int): Result<Int> = withContext(Dispatchers.IO) {
+        val feed = rssDao.feedById(feedId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Feed not found"))
+        if (page < 2) return@withContext Result.success(0)
+
+        val existingIds = rssDao.existingItemIds(feedId).toSet()
+        val candidates = buildPageUrls(feed.url, page)
+        var lastError: Throwable? = null
+
+        for (candidateUrl in candidates) {
+            try {
+                val xml = fetcher(candidateUrl)
+                // Key item IDs under the canonical feed.url so refresh & pagination deduplicate identically.
+                val parsed = RssParser.parse(feed.url, xml)
+                if (parsed.items.isEmpty()) continue
+
+                val entities = parsed.items.map { item ->
+                    RssItemEntity(
+                        id = item.id,
+                        feedId = feed.id,
+                        title = item.title,
+                        link = item.link,
+                        magnetUri = item.magnetUri,
+                        audioUrl = item.audioUrl,
+                        summary = item.summary,
+                        publishedAt = item.publishedAt,
+                        coverUrl = item.coverUrl,
+                        author = item.author,
+                        formatTag = item.formatTag,
+                        bitrateTag = item.bitrateTag
+                    )
+                }
+                val newItems = entities.filter { it.id !in existingIds }
+                if (newItems.isNotEmpty()) {
+                    rssDao.insertItems(newItems)
+                    return@withContext Result.success(newItems.size)
+                }
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+
+        if (lastError != null) {
+            Result.failure(lastError)
+        } else {
+            Result.success(0)
+        }
+    }
+
     companion object {
         private const val TIMEOUT_MS = 15_000
         private const val USER_AGENT = "StreamRelay/2.0 (Android RSS Reader)"
+
+        /** Builds candidate pagination URLs for WordPress / AudioBookBay RSS feeds. */
+        fun buildPageUrls(feedUrl: String, page: Int): List<String> {
+            val trimmed = feedUrl.trim()
+            if (page < 2 || trimmed.isBlank()) return emptyList()
+
+            val candidates = linkedSetOf<String>()
+            val qIdx = trimmed.indexOf('?')
+            if (qIdx >= 0) {
+                val basePath = trimmed.substring(0, qIdx).trimEnd('/')
+                val query = trimmed.substring(qIdx + 1)
+                val cleanQuery = query.split('&')
+                    .filter { it.isNotBlank() && !it.startsWith("paged=", ignoreCase = true) }
+                    .joinToString("&")
+                val baseWithPage = if (Regex("/page/\\d+$").containsMatchIn(basePath)) {
+                    basePath.replace(Regex("/page/\\d+$"), "/page/$page")
+                } else {
+                    "$basePath/page/$page"
+                }
+                candidates += "$baseWithPage/?$query"
+                candidates += if (cleanQuery.isNotEmpty()) {
+                    "$basePath/?$cleanQuery&paged=$page"
+                } else {
+                    "$basePath/?paged=$page"
+                }
+            } else {
+                val cleanBase = trimmed.trimEnd('/')
+                candidates += "$cleanBase/?paged=$page"
+                candidates += "$cleanBase/page/$page/"
+            }
+            return candidates.toList()
+        }
 
         fun fetchXml(url: String): String {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {

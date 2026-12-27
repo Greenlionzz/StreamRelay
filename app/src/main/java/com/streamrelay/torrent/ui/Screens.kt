@@ -44,7 +44,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -57,7 +56,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -89,9 +87,12 @@ import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayProgressBar
 import com.streamrelay.torrent.ui.theme.RelayTextField
-import com.streamrelay.torrent.ui.theme.SheetDragHandle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import com.streamrelay.torrent.ui.theme.GlassBorder
+import com.streamrelay.torrent.ui.theme.glassBackground
+import androidx.compose.ui.graphics.Color
+import com.streamrelay.torrent.ui.theme.RelayBottomSheet
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,10 +112,11 @@ internal fun TelegramLoginScreen(
     var password by remember { mutableStateOf("") }
 
     Scaffold(
-        containerColor = RelayColors.Obsidian,
+        modifier = Modifier.glassBackground(),
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = RelayColors.Obsidian),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = {
                     Text(
                         buildAnnotatedString {
@@ -125,14 +127,16 @@ internal fun TelegramLoginScreen(
                     )
                 },
                 actions = {
-                    FilledTonalIconButton(
-                        onClick = onOpenCrashLog,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = RelayColors.SurfaceCard,
-                            contentColor = RelayColors.TextSecondary
-                        )
-                    ) {
-                        Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log")
+                    if (CrashLogger.isEnabled) {
+                        FilledTonalIconButton(
+                            onClick = onOpenCrashLog,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = RelayColors.SurfaceCard,
+                                contentColor = RelayColors.TextSecondary
+                            )
+                        ) {
+                            Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log")
+                        }
                     }
                 }
             )
@@ -148,6 +152,7 @@ internal fun TelegramLoginScreen(
         ) {
             Surface(
                 color = RelayColors.SurfaceCard,
+                border = GlassBorder,
                 shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
                     .widthIn(max = 460.dp)
@@ -159,7 +164,7 @@ internal fun TelegramLoginScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    if (hasUnseenCrash) {
+                    if (CrashLogger.isEnabled && hasUnseenCrash) {
                         CrashBannerCard(onClick = onOpenCrashLog)
                     }
                     Box(
@@ -353,6 +358,7 @@ internal fun TorrentTaskCard(
 
     Surface(
         color = RelayColors.SurfaceCard,
+        border = GlassBorder,
         shape = RoundedCornerShape(22.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -572,12 +578,7 @@ internal fun AddTorrentDialog(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -630,6 +631,7 @@ internal fun AddTorrentDialog(
 
             Surface(
                 color = RelayColors.SurfaceCard,
+                border = GlassBorder,
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -695,6 +697,7 @@ internal fun AddTorrentDialog(
 
             Surface(
                 color = RelayColors.SurfaceCard,
+                border = GlassBorder,
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -842,12 +845,7 @@ internal fun CrashLogDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var reportText by remember { mutableStateOf(CrashLogger.readFullReport()) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

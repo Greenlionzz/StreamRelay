@@ -240,6 +240,9 @@ interface RssDao {
         bitrateTag: String?
     )
 
+    @Query("SELECT id FROM rss_items WHERE feedId = :feedId")
+    suspend fun existingItemIds(feedId: String): List<String>
+
     @Query("SELECT * FROM rss_items ORDER BY publishedAt DESC LIMIT 300")
     fun observeAllItems(): Flow<List<RssItemEntity>>
 

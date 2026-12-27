@@ -20,6 +20,8 @@ data class RssUiState(
     val feeds: List<RssFeedEntity> = emptyList(),
     val items: List<RssItemEntity> = emptyList(),
     val isRefreshing: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val canLoadMore: Boolean = true,
     val resolvingItemId: String? = null,
     val message: String? = null
 )
@@ -31,20 +33,35 @@ class RssViewModel(
 ) : ViewModel() {
 
     private val refreshing = MutableStateFlow(false)
+    private val loadingMore = MutableStateFlow(false)
+    private val canLoadMore = MutableStateFlow(true)
     private val resolvingId = MutableStateFlow<String?>(null)
     private val feedback = MutableStateFlow<String?>(null)
+    private val nextPageByFeed = mutableMapOf<String, Int>()
+
+    private data class LoadingFlags(
+        val refreshing: Boolean,
+        val loadingMore: Boolean,
+        val canLoadMore: Boolean
+    )
+
+    private val flagsFlow = combine(refreshing, loadingMore, canLoadMore) { r, lm, more ->
+        LoadingFlags(r, lm, more)
+    }
 
     val state: StateFlow<RssUiState> = combine(
         rssRepository.feeds,
         rssRepository.items,
-        refreshing,
+        flagsFlow,
         resolvingId,
         feedback
-    ) { feeds, items, isRefreshing, resolving, msg ->
+    ) { feeds, items, flags, resolving, msg ->
         RssUiState(
             feeds = feeds,
             items = items,
-            isRefreshing = isRefreshing,
+            isRefreshing = flags.refreshing,
+            isLoadingMore = flags.loadingMore,
+            canLoadMore = flags.canLoadMore && feeds.isNotEmpty(),
             resolvingItemId = resolving,
             message = msg
         )
@@ -56,6 +73,8 @@ class RssViewModel(
             runCatching {
                 rssRepository.addFeed(url)
             }.onSuccess { feed ->
+                nextPageByFeed[feed.id] = 2
+                canLoadMore.value = true
                 feedback.value = if (feed.lastError != null) {
                     "Added feed (${feed.lastError})"
                 } else {
@@ -69,6 +88,7 @@ class RssViewModel(
     }
 
     fun deleteFeed(feedId: String) {
+        nextPageByFeed.remove(feedId)
         viewModelScope.launch {
             rssRepository.deleteFeed(feedId)
         }
@@ -79,12 +99,51 @@ class RssViewModel(
         viewModelScope.launch {
             refreshing.value = true
             val errors = rssRepository.refreshAll()
+            nextPageByFeed.clear()
+            canLoadMore.value = true
             feedback.value = if (errors.isEmpty()) {
                 "Feeds refreshed"
             } else {
                 "Refresh errors: ${errors.joinToString("; ")}"
             }
             refreshing.value = false
+        }
+    }
+
+    fun loadMore() {
+        if (loadingMore.value || refreshing.value) return
+        val feeds = state.value.feeds
+        if (feeds.isEmpty()) return
+
+        viewModelScope.launch {
+            loadingMore.value = true
+            var totalAdded = 0
+            val errors = mutableListOf<String>()
+
+            for (feed in feeds) {
+                val page = nextPageByFeed.getOrDefault(feed.id, 2)
+                rssRepository.loadMorePage(feed.id, page)
+                    .onSuccess { added ->
+                        if (added > 0) {
+                            totalAdded += added
+                            nextPageByFeed[feed.id] = page + 1
+                        }
+                    }
+                    .onFailure { err ->
+                        errors += "${feed.title}: ${err.message ?: "error"}"
+                    }
+            }
+
+            if (totalAdded > 0) {
+                canLoadMore.value = true
+                feedback.value = "Loaded $totalAdded more items"
+            } else if (errors.isNotEmpty()) {
+                feedback.value = "Load more failed: ${errors.joinToString("; ")}"
+            } else {
+                canLoadMore.value = false
+                feedback.value = "No more items available"
+            }
+            loadingMore.value = false
         }
     }
 

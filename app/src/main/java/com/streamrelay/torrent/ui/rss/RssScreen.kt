@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -38,10 +39,8 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,10 +58,12 @@ import com.streamrelay.torrent.ui.theme.RelayBadgePill
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayTextField
-import com.streamrelay.torrent.ui.theme.SheetDragHandle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.streamrelay.torrent.ui.theme.GlassBorder
+import com.streamrelay.torrent.ui.theme.RelayBottomSheet
+import com.streamrelay.torrent.ui.theme.RelayEmptyState
 
 @Composable
 fun RssScreen(
@@ -70,6 +71,7 @@ fun RssScreen(
     onAddFeed: (String) -> Unit,
     onDeleteFeed: (String) -> Unit,
     onRefreshAll: () -> Unit,
+    onLoadMore: () -> Unit,
     onTransferItem: (RssItemEntity) -> Unit,
     onSearchSources: (RssItemEntity) -> Unit,
     onSaveWantToRead: (RssItemEntity) -> Unit,
@@ -198,33 +200,11 @@ fun RssScreen(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    color = RelayColors.SurfaceCard,
-                    shape = RoundedCornerShape(24.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.RssFeed,
-                            contentDescription = null,
-                            tint = RelayColors.Amber,
-                            modifier = Modifier.size(32.dp)
-                        )
-                        Text(
-                            text = if (state.feeds.isEmpty()) "No RSS feeds added" else "No feed items yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = RelayColors.TextPrimary
-                        )
-                        Text(
-                            text = "Add an audiobook RSS or Atom feed to see posters, metadata, and quick transfers.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RelayColors.TextSecondary
-                        )
-                    }
-                }
+                RelayEmptyState(
+                    icon = Icons.Filled.RssFeed,
+                    title = if (state.feeds.isEmpty()) "No RSS feeds added" else "No feed items yet",
+                    subtitle = "Add an audiobook RSS or Atom feed to see posters, metadata, and quick transfers."
+                )
             }
         } else {
             LazyVerticalGrid(
@@ -234,7 +214,7 @@ fun RssScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(state.items, key = { it.id }) { item ->
+                items(state.items, key = { it.id }, contentType = { "rss_item" }) { item ->
                     RssItemCard(
                         item = item,
                         dateLabel = dateFormat.format(Date(item.publishedAt)),
@@ -243,6 +223,39 @@ fun RssScreen(
                         onSearchSources = { onSearchSources(item) },
                         onSaveWantToRead = { onSaveWantToRead(item) }
                     )
+                }
+                if (state.canLoadMore) {
+                    item(key = "load_more", contentType = "load_more", span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            FilledTonalButton(
+                                enabled = !state.isLoadingMore && !state.isRefreshing,
+                                onClick = onLoadMore,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RelayColors.SurfaceHigh,
+                                    contentColor = RelayColors.TextPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+                            ) {
+                                if (state.isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        color = RelayColors.Amber,
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Loading more…")
+                                } else {
+                                    Text("Load More")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -260,6 +273,7 @@ private fun RssItemCard(
 ) {
     Surface(
         color = RelayColors.SurfaceCard,
+        border = GlassBorder,
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -279,7 +293,7 @@ private fun RssItemCard(
                     contentDescription = item.title,
                     cornerRadius = 12.dp,
                     iconSize = 26.dp,
-                    modifier = Modifier.size(width = 76.dp, height = 104.dp)
+                    modifier = Modifier.size(width = 92.dp, height = 132.dp)
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -420,12 +434,7 @@ private fun AddFeedSheet(
 ) {
     var url by remember { mutableStateOf("") }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

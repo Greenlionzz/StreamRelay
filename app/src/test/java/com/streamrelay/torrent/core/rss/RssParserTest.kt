@@ -116,4 +116,30 @@ class RssParserTest {
         assertEquals("https://cdn.example.com/poster.webp", second.coverUrl)
         assertEquals("Story summary here.", second.summary)
     }
+
+    @Test
+    fun `builds wordpress and abb pagination urls for page 2`() {
+        val abbUrls = RssRepository.buildPageUrls("https://audiobookbay.lu/?feed=rss2&s=", 2)
+        assertEquals(
+            listOf(
+                "https://audiobookbay.lu/page/2/?feed=rss2&s=",
+                "https://audiobookbay.lu/?feed=rss2&s=&paged=2"
+            ),
+            abbUrls
+        )
+
+        val pagedUrls = RssRepository.buildPageUrls("http://audiobookbay.is/?feed=rss2&s=dune&paged=1", 3)
+        assertTrue(pagedUrls.contains("http://audiobookbay.is/page/3/?feed=rss2&s=dune&paged=1"))
+        assertTrue(pagedUrls.contains("http://audiobookbay.is/?feed=rss2&s=dune&paged=3"))
+
+        val simpleFeed = RssRepository.buildPageUrls("https://example.com/feed/", 2)
+        assertEquals(
+            listOf(
+                "https://example.com/feed/?paged=2",
+                "https://example.com/feed/page/2/"
+            ),
+            simpleFeed
+        )
+        assertTrue(RssRepository.buildPageUrls("https://audiobookbay.lu/?feed=rss2&s=", 1).isEmpty())
+    }
 }

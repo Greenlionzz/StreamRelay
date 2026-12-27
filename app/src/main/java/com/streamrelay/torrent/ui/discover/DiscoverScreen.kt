@@ -1,6 +1,5 @@
 package com.streamrelay.torrent.ui.discover
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -45,17 +45,14 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,7 +65,10 @@ import com.streamrelay.torrent.ui.theme.RelayBadgePill
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayTextField
-import com.streamrelay.torrent.ui.theme.SheetDragHandle
+import com.streamrelay.torrent.ui.theme.GlassBorder
+import com.streamrelay.torrent.ui.theme.RelayBottomSheet
+import com.streamrelay.torrent.ui.theme.RelaySectionHeader
+import com.streamrelay.torrent.ui.theme.RelayEmptyState
 
 @Composable
 fun DiscoverScreen(
@@ -155,7 +155,10 @@ fun DiscoverScreen(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                 containerColor = RelayColors.SurfaceCard,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
             )
             FilledTonalIconButton(
                 onClick = onRefresh,
@@ -200,76 +203,130 @@ fun DiscoverScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
-                        color = RelayColors.SurfaceCard,
-                        shape = RoundedCornerShape(22.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = state.error,
-                                color = RelayColors.Coral,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Button(
-                                onClick = onRefresh,
-                                shape = CircleShape
-                            ) {
+                    RelayEmptyState(
+                        icon = Icons.Filled.Refresh,
+                        title = "Couldn't load audiobooks",
+                        subtitle = state.error,
+                        tint = RelayColors.Coral,
+                        action = {
+                            Button(onClick = onRefresh, shape = CircleShape) {
                                 Text("Retry")
                             }
                         }
-                    }
+                    )
                 }
             }
 
             state.books.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "No audiobooks found.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = RelayColors.TextSecondary
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    RelayEmptyState(
+                        icon = Icons.Filled.Search,
+                        title = "No audiobooks found",
+                        subtitle = "Try another title, author or genre."
                     )
                 }
             }
 
             else -> {
+                val showFeatured = state.selectedGenreLabel == "Top Charts" && state.query.isBlank()
+                val gridBooks = androidx.compose.runtime.remember(state.books, showFeatured) {
+                    if (showFeatured) state.books.drop(1) else state.books
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 156.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            Text(
-                                text = if (state.selectedGenreLabel == "Top Charts" && state.query.isBlank()) {
-                                    "Trending Audiobooks"
-                                } else {
-                                    state.selectedGenreLabel
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                color = RelayColors.TextPrimary
-                            )
-                            Text(
-                                text = "${state.books.size} titles",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RelayColors.TextTertiary
-                            )
+                    if (showFeatured) {
+                        item(key = "featured", contentType = "featured", span = { GridItemSpan(maxLineSpan) }) {
+                            val top = state.books.first()
+                            FeaturedBookCard(book = top, onClick = { onBookClick(top) })
                         }
                     }
-                    items(state.books, key = { it.id }) { book ->
+                    item(key = "header", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
+                        RelaySectionHeader(
+                            title = if (showFeatured) "Trending Audiobooks" else state.selectedGenreLabel,
+                            trailing = "${state.books.size} titles"
+                        )
+                    }
+                    items(
+                        items = gridBooks,
+                        key = { it.id },
+                        contentType = { "book" }
+                    ) { book ->
                         DiscoverBookCard(book = book, onClick = { onBookClick(book) })
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Store titles carry subtitles and "(Unabridged)"; grids show the main title only. */
+private fun shortTitle(title: String): String =
+    title.substringBefore(": ").substringBefore(" (").trim().ifBlank { title }
+
+@Composable
+private fun FeaturedBookCard(
+    book: DiscoverBook,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = RelayColors.SurfaceCard,
+        border = GlassBorder,
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CoverImage(
+                url = book.coverUrl,
+                contentDescription = book.title,
+                cornerRadius = 16.dp,
+                iconSize = 36.dp,
+                modifier = Modifier.size(136.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "#1 TRENDING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RelayColors.Amber
+                )
+                Text(
+                    text = shortTitle(book.title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = RelayColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOfNotNull(book.author, book.genre)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RelayColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                book.summary?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RelayColors.TextTertiary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -281,56 +338,30 @@ private fun DiscoverBookCard(
     book: DiscoverBook,
     onClick: () -> Unit
 ) {
+    val displayTitle = androidx.compose.runtime.remember(book.title) { shortTitle(book.title) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
+        CoverImage(
+            url = book.coverUrl,
+            contentDescription = book.title,
+            cornerRadius = 14.dp,
+            iconSize = 36.dp,
+            decodeSizePx = 360,
+            showBorder = false,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(18.dp))
-                .background(RelayColors.SurfaceCard)
-        ) {
-            CoverImage(
-                url = book.coverUrl,
-                contentDescription = book.title,
-                cornerRadius = 18.dp,
-                iconSize = 36.dp,
-                modifier = Modifier.fillMaxSize()
-            )
-            // Subtle bottom gradient vignette so genre badge always reads crisply
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xAA0B0C10))
-                        )
-                    )
-            )
-            book.genre?.takeIf { it.isNotBlank() }?.let { genre ->
-                RelayBadgePill(
-                    text = genre,
-                    containerColor = Color(0xB80B0C10),
-                    contentColor = RelayColors.TextPrimary,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                )
-            }
-        }
+        )
         Column(
             modifier = Modifier.padding(horizontal = 2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = book.title,
+                text = displayTitle,
                 style = MaterialTheme.typography.titleSmall,
                 color = RelayColors.TextPrimary,
                 maxLines = 2,
@@ -340,7 +371,7 @@ private fun DiscoverBookCard(
                 Text(
                     text = book.author,
                     style = MaterialTheme.typography.bodySmall,
-                    color = RelayColors.TextSecondary,
+                    color = RelayColors.TextTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -357,12 +388,7 @@ private fun BookDetailSheet(
     onSaveWantToRead: () -> Unit,
     onFindMagnet: () -> Unit
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -418,6 +444,7 @@ private fun BookDetailSheet(
             if (!book.summary.isNullOrBlank()) {
                 Surface(
                     color = RelayColors.SurfaceCard,
+                    border = GlassBorder,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -480,12 +507,7 @@ fun SourceResultsSheet(
     onSelect: (SourceResult) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
-        dragHandle = { SheetDragHandle() }
-    ) {
+    RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -591,6 +613,7 @@ fun SourceResultsSheet(
                             val isResolving = resolvingUrl == result.detailUrl
                             Surface(
                                 color = RelayColors.SurfaceCard,
+                                border = GlassBorder,
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {

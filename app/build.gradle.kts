@@ -1,9 +1,23 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
+
+val releaseSigningProps = Properties().apply {
+    val externalProps = file(System.getProperty("user.home") + "/.android/streamrelay-release.properties")
+    if (externalProps.isFile) {
+        externalProps.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(key: String, envKey: String): String? =
+    releaseSigningProps.getProperty(key)?.takeIf { it.isNotBlank() }
+        ?: providers.gradleProperty(key).orNull?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.streamrelay.torrent"
@@ -15,10 +29,25 @@ android {
         applicationId = "com.streamrelay.torrent"
         minSdk = 26
         targetSdk = 37
-        versionCode = 13
-        versionName = "2.1.0"
+        versionCode = 14
+        versionName = "2.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        val storePath = signingProp("storeFile", "STREAMRELAY_KEYSTORE_PATH")
+        val storePass = signingProp("storePassword", "STREAMRELAY_KEYSTORE_PASSWORD")
+        val alias = signingProp("keyAlias", "STREAMRELAY_KEY_ALIAS")
+        val keyPass = signingProp("keyPassword", "STREAMRELAY_KEY_PASSWORD")
+        if (storePath != null && storePass != null && alias != null && keyPass != null && file(storePath).isFile) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = storePass
+                keyAlias = alias
+                keyPassword = keyPass
+            }
+        }
     }
 
     splits {
@@ -38,6 +67,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

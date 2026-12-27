@@ -13,10 +13,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Persists uncaught crash stack traces and key pipeline/torrent lifecycle events to internal
- * storage so they can be inspected, copied, and cleared right inside the app.
+ * Debug-only crash & event logger. Completely disabled (no-op, no handler, no files) in release builds.
  */
 object CrashLogger {
+
+    val isEnabled: Boolean = BuildConfig.DEBUG
 
     private const val MAX_LOG_BYTES = 200_000L
     private const val TAG = "StreamRelay"
@@ -31,6 +32,7 @@ object CrashLogger {
     val hasUnseenCrash: StateFlow<Boolean> = _hasUnseenCrash.asStateFlow()
 
     fun install(context: Context) {
+        if (!isEnabled) return
         val dir = File(context.filesDir, "logs").apply { mkdirs() }
         synchronized(lock) {
             logsDir = dir
@@ -53,6 +55,7 @@ object CrashLogger {
     }
 
     fun recordCrash(thread: Thread, throwable: Throwable) {
+        if (!isEnabled) return
         val text = buildString {
             appendLine("=== CRASH REPORT ===")
             appendLine("Time: ${timestamp()}")
@@ -70,6 +73,7 @@ object CrashLogger {
     }
 
     fun info(tag: String, message: String) {
+        if (!isEnabled) return
         runCatching { Log.i(tag, message) }
         synchronized(lock) {
             appendLineUnlocked("${timestamp()} I/$tag: $message")
@@ -77,6 +81,7 @@ object CrashLogger {
     }
 
     fun error(tag: String, message: String, throwable: Throwable? = null) {
+        if (!isEnabled) return
         runCatching { Log.e(tag, message, throwable) }
         synchronized(lock) {
             val detail = throwable?.let {
@@ -87,28 +92,34 @@ object CrashLogger {
         }
     }
 
-    fun readFullReport(): String = synchronized(lock) {
-        val crash = crashFile?.takeIf { it.exists() }?.readText().orEmpty().trim()
-        val events = eventsFile?.takeIf { it.exists() }?.readText().orEmpty().trim()
-        buildString {
-            if (crash.isNotEmpty()) {
-                appendLine(crash)
-                appendLine()
-            } else {
-                appendLine("No uncaught crash recorded.")
-                appendLine()
-            }
-            appendLine("=== RECENT EVENTS ===")
-            if (events.isNotEmpty()) {
-                appendLine(events)
-            } else {
-                appendLine("(empty)")
+    fun readFullReport(): String {
+        if (!isEnabled) return ""
+        return synchronized(lock) {
+            val crash = crashFile?.takeIf { it.exists() }?.readText().orEmpty().trim()
+            val events = eventsFile?.takeIf { it.exists() }?.readText().orEmpty().trim()
+            buildString {
+                if (crash.isNotEmpty()) {
+                    appendLine(crash)
+                    appendLine()
+                } else {
+                    appendLine("No uncaught crash recorded.")
+                    appendLine()
+                }
+                appendLine("=== RECENT EVENTS ===")
+                if (events.isNotEmpty()) {
+                    appendLine(events)
+                } else {
+                    appendLine("(empty)")
+                }
             }
         }
     }
 
-    fun hasCrash(): Boolean = synchronized(lock) {
-        crashFile?.exists() == true && (crashFile?.length() ?: 0L) > 0L
+    fun hasCrash(): Boolean {
+        if (!isEnabled) return false
+        return synchronized(lock) {
+            crashFile?.exists() == true && (crashFile?.length() ?: 0L) > 0L
+        }
     }
 
     fun dismissCrashBanner() {
@@ -116,6 +127,7 @@ object CrashLogger {
     }
 
     fun clear() {
+        if (!isEnabled) return
         synchronized(lock) {
             crashFile?.delete()
             eventsFile?.delete()
@@ -132,7 +144,7 @@ object CrashLogger {
             }
             file.appendText(line + "\n")
         } catch (_: Throwable) {
-            Log.w(TAG, "Failed to persist event log line")
+            runCatching { Log.w(TAG, "Failed to persist event log line") }
         }
     }
 
