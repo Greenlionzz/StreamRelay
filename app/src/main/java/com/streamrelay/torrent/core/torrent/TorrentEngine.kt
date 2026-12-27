@@ -9,6 +9,13 @@ interface TorrentEngine {
     suspend fun resume(taskId: String)
     suspend fun cancel(taskId: String, deleteFiles: Boolean = false)
     suspend fun selectFiles(taskId: String, indices: Set<Int>)
+
+    /** Prioritizes [activeFileIndices] for download while keeping task totals intact. */
+    suspend fun focusFiles(taskId: String, activeFileIndices: Set<Int>) = Unit
+
+    /** Drops priority of [fileIndex] and optionally deletes its file on disk to free storage. */
+    suspend fun releaseFile(taskId: String, fileIndex: Int, deleteFile: Boolean = true) = Unit
+
     fun observeState(taskId: String): Flow<TorrentState>
     suspend fun resolveFilePath(taskId: String, fileIndex: Int): String?
 }

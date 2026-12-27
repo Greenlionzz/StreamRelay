@@ -70,16 +70,19 @@ object CrashLogger {
     }
 
     fun info(tag: String, message: String) {
-        Log.i(tag, message)
+        runCatching { Log.i(tag, message) }
         synchronized(lock) {
             appendLineUnlocked("${timestamp()} I/$tag: $message")
         }
     }
 
     fun error(tag: String, message: String, throwable: Throwable? = null) {
-        Log.e(tag, message, throwable)
+        runCatching { Log.e(tag, message, throwable) }
         synchronized(lock) {
-            val detail = throwable?.let { "\n${Log.getStackTraceString(it)}" }.orEmpty()
+            val detail = throwable?.let {
+                "\n" + runCatching { Log.getStackTraceString(it) }
+                    .getOrElse { _ -> it.stackTraceToString() }
+            }.orEmpty()
             appendLineUnlocked("${timestamp()} E/$tag: $message$detail")
         }
     }

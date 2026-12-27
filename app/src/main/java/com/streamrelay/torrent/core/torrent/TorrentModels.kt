@@ -48,6 +48,7 @@ data class TorrentState(
     val totalSizeBytes: Long = 0L,
     val downloadedBytes: Long = 0L,
     val contiguousBytes: Long = 0L,
+    val pieceLength: Long = 0L,
     val downloadSpeedBytesPerSec: Long = 0L,
     val peers: Int = 0,
     val isPaused: Boolean = false,

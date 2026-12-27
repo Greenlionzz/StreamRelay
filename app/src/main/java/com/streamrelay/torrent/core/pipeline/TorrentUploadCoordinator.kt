@@ -16,8 +16,10 @@ import com.streamrelay.torrent.data.local.TorrentTaskEntity
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.URLConnection
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +28,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Live dual-progress snapshot exposed to UI and foreground notification. */
@@ -51,22 +56,25 @@ data class PipelineProgress(
 }
 
 /**
- * Coordinates sequential torrent downloading with streaming fixed-size chunk uploads to Telegram.
+ * Coordinates sequential torrent downloading with parallel streaming chunk uploads to Telegram.
  *
  * Key guarantees:
  * - Runs all disk I/O strictly on [Dispatchers.IO].
- * - Throttles Room progress writes to reduce flash wear & battery drain.
- * - Uses instantaneous EWMA upload speed instead of lagging cumulative average.
+ * - Triggers chunk 0 immediately at `min(thresholdPercent * fileSize, chunkSize)`.
+ * - Uploads up to [maxConcurrentUploads] ready chunks concurrently (default 2) with aggregated
+ *   EWMA speed and accurate combined byte progress.
+ * - Uses a rolling 2-file priority window and boundary-safe per-file deletion for multi-file
+ *   torrents so disk usage stays bounded without breaking shared piece boundaries.
  * - Retries transient Telegram upload failures with exponential backoff / FLOOD_WAIT support.
- * - Checks free disk space before slicing each chunk and skips copying single-chunk files.
- * - Reclaims temporary chunks and (when enabled) downloaded torrent data on completion/cancel.
+ * - Throttles Room progress writes to reduce flash wear & battery drain.
  */
 class TorrentUploadCoordinator(
     private val torrentEngine: TorrentEngine,
     private val telegramClient: TelegramClient,
     private val torrentTaskDao: TorrentTaskDao,
     private val limitsProvider: suspend () -> TelegramLimits = { TelegramLimits.REGULAR },
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val maxConcurrentUploads: Int = DEFAULT_MAX_CONCURRENT_UPLOADS
 ) {
     private val progressMap = MutableStateFlow<Map<String, PipelineProgress>>(emptyMap())
     val progress: StateFlow<Map<String, PipelineProgress>> = progressMap.asStateFlow()
@@ -83,7 +91,7 @@ class TorrentUploadCoordinator(
         val chunkSize = task.chunkSizeBytes.coerceIn(1L, limits.maxFileBytes)
         val selectedIndices = parseSelectedIndices(task.selectedFileIndices)
         val completedChunks = ChunkRef.decodeSet(task.uploadedChunkIndices).toMutableSet()
-        var uploadedBytes = task.uploadedBytes
+        var uploadedBytesCommitted = task.uploadedBytes
 
         setStatus(task.id, TorrentPipelineStatus.FETCHING_METADATA, null)
         updateProgress(task.id) {
@@ -93,7 +101,7 @@ class TorrentUploadCoordinator(
                 totalSizeBytes = task.totalSizeBytes,
                 downloadedBytes = task.downloadedBytes,
                 contiguousBytes = task.contiguousBytes,
-                uploadedBytes = uploadedBytes,
+                uploadedBytes = uploadedBytesCommitted,
                 thresholdPercent = task.thresholdPercent
             )
         }
@@ -153,6 +161,7 @@ class TorrentUploadCoordinator(
                     .filter { it.index in effectiveSelection && it.sizeBytes > 0L }
                     .sortedBy { it.index }
                 val totalSelectedBytes = selectedFiles.sumOf { it.sizeBytes }
+                val pieceLength = metadataState.pieceLength
 
                 torrentTaskDao.updateMetadata(
                     id = task.id,
@@ -167,6 +176,12 @@ class TorrentUploadCoordinator(
                     return@coroutineScope completeTask(task)
                 }
 
+                val isMultiFileRolling = selectedFiles.size > 1 && task.deleteChunksAfterUpload
+                if (isMultiFileRolling) {
+                    val initialWindow = selectedFiles.take(FILE_FOCUS_WINDOW).map { it.index }.toSet()
+                    torrentEngine.focusFiles(task.id, initialWindow)
+                }
+
                 // Wait for threshold = min(thresholdPercent * fileSize, chunkSize)
                 setStatus(task.id, TorrentPipelineStatus.BUFFERING, null)
                 val firstFile = selectedFiles.first()
@@ -178,7 +193,8 @@ class TorrentUploadCoordinator(
                 CrashLogger.info(
                     TAG,
                     "Buffering task=${task.id} file=${firstFile.name} size=${firstFile.sizeBytes}B " +
-                        "threshold=${thresholdBytes}B (${task.thresholdPercent}%) chunkSize=${chunkSize}B"
+                        "threshold=${thresholdBytes}B (${task.thresholdPercent}%) chunkSize=${chunkSize}B " +
+                        "concurrency=$maxConcurrentUploads multiFileRolling=$isMultiFileRolling"
                 )
                 val bufferedState = torrentEngine.observeState(task.id).first { state ->
                     val contiguous = state.files.firstOrNull { it.index == firstFile.index }?.contiguousBytes ?: 0L
@@ -190,11 +206,8 @@ class TorrentUploadCoordinator(
                     "Threshold reached task=${task.id} contiguous=${bufferedState.contiguousBytes}B -> starting uploads"
                 )
 
-                // Stream chunk-by-chunk with strict contiguous backpressure
-                setStatus(task.id, TorrentPipelineStatus.STREAMING, null)
-                val chunkDir = File(task.saveDir, "$CHUNK_DIR_NAME/${task.id}").apply { mkdirs() }
-
-                for (file in selectedFiles) {
+                // Build deterministic chunk plan across all selected files.
+                val filePlans = selectedFiles.map { file ->
                     val fileThreshold = computeThresholdBytes(
                         fileSizeBytes = file.sizeBytes,
                         thresholdPercent = task.thresholdPercent,
@@ -205,96 +218,194 @@ class TorrentUploadCoordinator(
                         chunkSizeBytes = chunkSize,
                         firstChunkBytes = if (file.index == firstFile.index) fileThreshold else chunkSize
                     )
-                    val chunkCount = chunks.size
+                    file to chunks
+                }
+                val fileChunkCounts = filePlans.associate { (file, chunks) -> file.index to chunks.size }
+                val completedFileIndices = mutableSetOf<Int>()
+                val releasedFileIndices = mutableSetOf<Int>()
+                val stateMutex = Mutex()
+                val inFlightBytes = ConcurrentHashMap<ChunkRef, Long>()
+                val inFlightSpeeds = ConcurrentHashMap<ChunkRef, Long>()
+                val uploadSemaphore = Semaphore(maxConcurrentUploads.coerceAtLeast(1))
+                val chunkDir = File(task.saveDir, "$CHUNK_DIR_NAME/${task.id}").apply { mkdirs() }
 
-                    for ((chunkIndex, range) in chunks.withIndex()) {
-                        val ref = ChunkRef(file.index, chunkIndex)
-                        if (ref in completedChunks) continue
+                // Pre-mark any files that already have all chunks persisted on resume.
+                for ((file, chunks) in filePlans) {
+                    if (chunks.indices.all { ChunkRef(file.index, it) in completedChunks }) {
+                        completedFileIndices += file.index
+                    }
+                }
 
-                        val chunkOffset = range.offset
-                        val thisChunkSize = range.size
-                        val requiredContiguous = chunkOffset + thisChunkSize
-
-                        val readyState = torrentEngine.observeState(task.id).first { state ->
-                            val contiguous = state.files.firstOrNull { it.index == file.index }?.contiguousBytes ?: 0L
-                            contiguous >= requiredContiguous ||
-                                state.isCancelled ||
-                                state.isPaused ||
-                                state.errorMessage != null
-                        }
-                        checkEarlyExit(task.id, readyState)?.let { return@coroutineScope it }
-
-                        val sourcePath = torrentEngine.resolveFilePath(task.id, file.index)
-                            ?: error("Cannot resolve local path for file ${file.index}")
-                        val sourceFile = File(sourcePath)
-                        val partName = sanitizeFileName(
-                            if (chunkCount > 1) {
-                                "${file.name}.part${(chunkIndex + 1).toString().padStart(3, '0')}"
-                            } else {
-                                file.name
-                            }
+                fun publishAggregateUploadProgress() {
+                    val activeBytes = inFlightBytes.values.sum()
+                    val activeSpeed = inFlightSpeeds.values.sum()
+                    val total = (uploadedBytesCommitted + activeBytes).coerceAtMost(totalSelectedBytes)
+                    updateProgress(task.id) {
+                        it.copy(
+                            uploadedBytes = total,
+                            uploadSpeedBytesPerSec = activeSpeed
                         )
+                    }
+                }
 
-                        // Skip slicing copy for single-chunk files whose download is already complete.
-                        val isWholeFile = chunkCount == 1 && chunkOffset == 0L && thisChunkSize == file.sizeBytes
-                        val chunkFile = if (isWholeFile) {
-                            sourceFile
-                        } else {
-                            File(chunkDir, partName)
-                        }
-
-                        try {
-                            if (!isWholeFile) {
-                                ensureFreeSpace(chunkDir, thisChunkSize)
-                                sliceChunk(sourceFile, chunkOffset, thisChunkSize, chunkFile)
-                            }
-                            CrashLogger.info(
-                                TAG,
-                                "Uploading $partName (${chunkIndex + 1}/$chunkCount, ${thisChunkSize}B @ $chunkOffset) task=${task.id}"
-                            )
-                            val doc = uploadChunkWithRetry(
-                                task = task,
-                                infoHash = metadataState.infoHash,
-                                file = file,
-                                chunkFile = chunkFile,
-                                partName = partName,
-                                chunkIndex = chunkIndex,
-                                chunkCount = chunkCount,
-                                chunkOffset = chunkOffset,
-                                chunkSize = thisChunkSize,
-                                baseUploadedBytes = uploadedBytes
-                            )
-
-                            // Authoritative server-side size check without an extra GetMessage round-trip.
-                            if (doc.sizeBytes > 0L && doc.sizeBytes != chunkFile.length()) {
-                                error("Uploaded size mismatch: ${doc.sizeBytes} != ${chunkFile.length()}")
-                            }
-
-                            completedChunks += ref
-                            uploadedBytes = (uploadedBytes + thisChunkSize).coerceAtMost(totalSelectedBytes)
-                            CrashLogger.info(
-                                TAG,
-                                "Uploaded $partName (${chunkIndex + 1}/$chunkCount) totalUploaded=${uploadedBytes}B task=${task.id}"
-                            )
-                            torrentTaskDao.updateUploadProgress(
-                                id = task.id,
-                                uploadedBytes = uploadedBytes,
-                                uploadedChunkIndices = ChunkRef.encodeSet(completedChunks),
-                                updatedAt = clock()
-                            )
-                            updateProgress(task.id) { it.copy(uploadedBytes = uploadedBytes) }
-                        } finally {
-                            if (!isWholeFile && task.deleteChunksAfterUpload) {
-                                chunkFile.delete()
-                            }
+                /**
+                 * Releases finished multi-file entries once any shared boundary piece with the
+                 * following file has already been uploaded to Telegram.
+                 */
+                suspend fun releaseEligibleFilesLocked() {
+                    if (!isMultiFileRolling || pieceLength <= 0L) return
+                    for (pos in 0 until selectedFiles.lastIndex) {
+                        val file = selectedFiles[pos]
+                        if (file.index !in completedFileIndices || file.index in releasedFileIndices) continue
+                        val nextFile = selectedFiles[pos + 1]
+                        val sharedNextBytes = sharedBoundaryBytesInNextFile(file, nextFile, pieceLength)
+                        val nextChunks = filePlans[pos + 1].second
+                        val nextUploadedContiguous = contiguousUploadedBytes(
+                            fileIndex = nextFile.index,
+                            chunks = nextChunks,
+                            completedChunks = completedChunks
+                        )
+                        if (sharedNextBytes == 0L || nextUploadedContiguous >= sharedNextBytes) {
+                            releasedFileIndices += file.index
+                            torrentEngine.releaseFile(task.id, file.index, deleteFile = true)
                         }
                     }
                 }
 
+                // Release any already-safe files from a prior resumed session.
+                stateMutex.withLock { releaseEligibleFilesLocked() }
+
+                setStatus(task.id, TorrentPipelineStatus.STREAMING, null)
+                var earlyExitStatus: TorrentPipelineStatus? = null
+                val uploadJobs = mutableListOf<Job>()
+
+                coroutineScope {
+                    outer@ for ((pos, pair) in filePlans.withIndex()) {
+                        val (file, chunks) = pair
+                        if (isMultiFileRolling) {
+                            val window = selectedFiles.subList(
+                                pos,
+                                minOf(pos + FILE_FOCUS_WINDOW, selectedFiles.size)
+                            ).map { it.index }.toSet()
+                            torrentEngine.focusFiles(task.id, window)
+                        }
+
+                        val chunkCount = chunks.size
+                        for ((chunkIndex, range) in chunks.withIndex()) {
+                            val ref = ChunkRef(file.index, chunkIndex)
+                            val alreadyDone = stateMutex.withLock { ref in completedChunks }
+                            if (alreadyDone) continue
+
+                            val requiredContiguous = range.offset + range.size
+                            val readyState = torrentEngine.observeState(task.id).first { state ->
+                                val contiguous = state.files.firstOrNull { it.index == file.index }?.contiguousBytes ?: 0L
+                                contiguous >= requiredContiguous ||
+                                    state.isCancelled ||
+                                    state.isPaused ||
+                                    state.errorMessage != null
+                            }
+                            val exit = checkEarlyExit(task.id, readyState)
+                            if (exit != null) {
+                                earlyExitStatus = exit
+                                break@outer
+                            }
+
+                            val sourcePath = torrentEngine.resolveFilePath(task.id, file.index)
+                                ?: error("Cannot resolve local path for file ${file.index}")
+                            val sourceFile = File(sourcePath)
+                            val partName = sanitizeFileName(
+                                if (chunkCount > 1) {
+                                    "${file.name}.part${(chunkIndex + 1).toString().padStart(3, '0')}"
+                                } else {
+                                    file.name
+                                }
+                            )
+                            val isWholeFile = chunkCount == 1 && range.offset == 0L && range.size == file.sizeBytes
+                            val chunkFile = if (isWholeFile) sourceFile else File(chunkDir, partName)
+
+                            // Acquire concurrency slot before slicing so disk never buffers excessive temp chunks.
+                            uploadSemaphore.acquire()
+                            val job = launch {
+                                try {
+                                    if (!isWholeFile) {
+                                        ensureFreeSpace(chunkDir, range.size)
+                                        sliceChunk(sourceFile, range.offset, range.size, chunkFile)
+                                    }
+                                    CrashLogger.info(
+                                        TAG,
+                                        "Uploading $partName (${chunkIndex + 1}/$chunkCount, ${range.size}B @ ${range.offset}) task=${task.id}"
+                                    )
+                                    val doc = uploadChunkWithRetry(
+                                        task = task,
+                                        infoHash = metadataState.infoHash,
+                                        file = file,
+                                        chunkFile = chunkFile,
+                                        partName = partName,
+                                        chunkRef = ref,
+                                        chunkIndex = chunkIndex,
+                                        chunkCount = chunkCount,
+                                        chunkOffset = range.offset,
+                                        chunkSize = range.size,
+                                        onProgress = { bytes, speed ->
+                                            inFlightBytes[ref] = bytes
+                                            inFlightSpeeds[ref] = speed
+                                            publishAggregateUploadProgress()
+                                        }
+                                    )
+
+                                    if (doc.sizeBytes > 0L && doc.sizeBytes != chunkFile.length()) {
+                                        error("Uploaded size mismatch: ${doc.sizeBytes} != ${chunkFile.length()}")
+                                    }
+
+                                    inFlightBytes.remove(ref)
+                                    inFlightSpeeds.remove(ref)
+                                    stateMutex.withLock {
+                                        completedChunks += ref
+                                        uploadedBytesCommitted = (uploadedBytesCommitted + range.size)
+                                            .coerceAtMost(totalSelectedBytes)
+                                        val totalForFile = fileChunkCounts[file.index] ?: chunkCount
+                                        val allDoneForFile = (0 until totalForFile)
+                                            .all { ChunkRef(file.index, it) in completedChunks }
+                                        if (allDoneForFile) {
+                                            completedFileIndices += file.index
+                                        }
+                                        CrashLogger.info(
+                                            TAG,
+                                            "Uploaded $partName (${chunkIndex + 1}/$chunkCount) totalUploaded=${uploadedBytesCommitted}B task=${task.id}"
+                                        )
+                                        torrentTaskDao.updateUploadProgress(
+                                            id = task.id,
+                                            uploadedBytes = uploadedBytesCommitted,
+                                            uploadedChunkIndices = ChunkRef.encodeSet(completedChunks),
+                                            updatedAt = clock()
+                                        )
+                                        publishAggregateUploadProgress()
+                                        releaseEligibleFilesLocked()
+                                    }
+                                } finally {
+                                    inFlightBytes.remove(ref)
+                                    inFlightSpeeds.remove(ref)
+                                    if (!isWholeFile && task.deleteChunksAfterUpload) {
+                                        chunkFile.delete()
+                                    }
+                                    uploadSemaphore.release()
+                                }
+                            }
+                            uploadJobs += job
+                        }
+                    }
+
+                    if (earlyExitStatus != null) {
+                        uploadJobs.forEach { it.cancel() }
+                    }
+                    uploadJobs.forEach { it.join() }
+                }
+
+                earlyExitStatus?.let { return@coroutineScope it }
+
                 setStatus(task.id, TorrentPipelineStatus.FINALIZING, null)
                 if (task.deleteChunksAfterUpload) {
                     chunkDir.deleteRecursively()
-                    // Reclaim full torrent payload from cache once every chunk is verified on Telegram.
                     torrentEngine.cancel(task.id, deleteFiles = true)
                     File(task.saveDir).deleteRecursively()
                 }
@@ -364,11 +475,12 @@ class TorrentUploadCoordinator(
         file: TorrentFileInfo,
         chunkFile: File,
         partName: String,
+        chunkRef: ChunkRef,
         chunkIndex: Int,
         chunkCount: Int,
         chunkOffset: Long,
         chunkSize: Long,
-        baseUploadedBytes: Long
+        onProgress: (transferredBytes: Long, smoothedSpeedBytesPerSec: Long) -> Unit
     ): RemoteDocument {
         var attempt = 0
         var lastError: Throwable? = null
@@ -385,18 +497,20 @@ class TorrentUploadCoordinator(
                     chunkCount = chunkCount,
                     chunkOffset = chunkOffset,
                     chunkSize = chunkSize,
-                    baseUploadedBytes = baseUploadedBytes
+                    onProgress = onProgress
                 ) ?: throw IllegalStateException("Telegram returned no document for $partName")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 lastError = e
+                onProgress(0L, 0L)
                 if (attempt >= MAX_UPLOAD_ATTEMPTS) break
                 val floodWaitMs = parseFloodWaitSeconds(e.message)?.let { (it + 1L) * 1000L }
-                val backoffMs = floodWaitMs ?: (INITIAL_RETRY_BACKOFF_MS * (1L shl (attempt - 1))).coerceAtMost(30_000L)
+                val backoffMs = floodWaitMs
+                    ?: (INITIAL_RETRY_BACKOFF_MS * (1L shl (attempt - 1))).coerceAtMost(30_000L)
                 CrashLogger.error(
                     TAG,
-                    "Chunk upload attempt $attempt/$MAX_UPLOAD_ATTEMPTS failed for $partName, retrying in ${backoffMs}ms",
+                    "Chunk ${chunkRef.encode()} attempt $attempt/$MAX_UPLOAD_ATTEMPTS failed for $partName, retrying in ${backoffMs}ms",
                     e
                 )
                 delay(backoffMs)
@@ -415,7 +529,7 @@ class TorrentUploadCoordinator(
         chunkCount: Int,
         chunkOffset: Long,
         chunkSize: Long,
-        baseUploadedBytes: Long
+        onProgress: (transferredBytes: Long, smoothedSpeedBytesPerSec: Long) -> Unit
     ): RemoteDocument? {
         val mimeType = URLConnection.guessContentTypeFromName(file.name) ?: "application/octet-stream"
         val manifest = ChunkManifest(
@@ -459,12 +573,7 @@ class TorrentUploadCoordinator(
                         lastSampleTime = now
                         lastSampleBytes = event.transferredBytes
                     }
-                    updateProgress(task.id) {
-                        it.copy(
-                            uploadedBytes = baseUploadedBytes + event.transferredBytes,
-                            uploadSpeedBytesPerSec = smoothedSpeed
-                        )
-                    }
+                    onProgress(event.transferredBytes, smoothedSpeed)
                 }
 
                 is TelegramUploadEvent.Completed -> completed = event.document
@@ -540,6 +649,8 @@ class TorrentUploadCoordinator(
         private const val MAX_UPLOAD_ATTEMPTS = 4
         private const val INITIAL_RETRY_BACKOFF_MS = 2_000L
         private const val MIN_FREE_SPACE_BUFFER_BYTES = 32L * 1024L * 1024L
+        private const val FILE_FOCUS_WINDOW = 2
+        const val DEFAULT_MAX_CONCURRENT_UPLOADS = 2
 
         data class ChunkRange(val offset: Long, val size: Long)
 
@@ -571,6 +682,39 @@ class TorrentUploadCoordinator(
             val pct = thresholdPercent.coerceIn(1, 100)
             val byPercent = (fileSizeBytes * pct.toLong()) / 100L
             return minOf(byPercent, chunkSizeBytes).coerceAtLeast(1L).coerceAtMost(fileSizeBytes)
+        }
+
+        /**
+         * Returns how many leading bytes of [next] share the final piece of [current].
+         * Deleting [current] is safe only after those bytes in [next] have been uploaded.
+         */
+        fun sharedBoundaryBytesInNextFile(
+            current: TorrentFileInfo,
+            next: TorrentFileInfo,
+            pieceLength: Long
+        ): Long {
+            if (pieceLength <= 0L || current.sizeBytes <= 0L || next.sizeBytes <= 0L) return 0L
+            val currentEnd = current.torrentOffset + current.sizeBytes
+            val lastPieceIdx = (currentEnd - 1L) / pieceLength
+            val nextFirstPieceIdx = next.torrentOffset / pieceLength
+            if (lastPieceIdx != nextFirstPieceIdx) return 0L
+            val pieceEnd = (lastPieceIdx + 1L) * pieceLength
+            val nextEnd = next.torrentOffset + next.sizeBytes
+            return (minOf(pieceEnd, nextEnd) - next.torrentOffset).coerceAtLeast(0L)
+        }
+
+        /** Contiguous uploaded bytes starting from offset 0 of [fileIndex]. */
+        fun contiguousUploadedBytes(
+            fileIndex: Int,
+            chunks: List<ChunkRange>,
+            completedChunks: Set<ChunkRef>
+        ): Long {
+            var total = 0L
+            for ((idx, range) in chunks.withIndex()) {
+                if (ChunkRef(fileIndex, idx) !in completedChunks) break
+                total += range.size
+            }
+            return total
         }
     }
 }

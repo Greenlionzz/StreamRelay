@@ -33,6 +33,9 @@ import org.libtorrent4j.alerts.PieceFinishedAlert
 import org.libtorrent4j.alerts.SaveResumeDataAlert
 import org.libtorrent4j.alerts.TorrentErrorAlert
 import org.libtorrent4j.alerts.TorrentFinishedAlert
+import org.libtorrent4j.swig.byte_vector
+import org.libtorrent4j.swig.error_code
+import org.libtorrent4j.swig.libtorrent
 import org.libtorrent4j.swig.settings_pack
 
 /**
@@ -40,7 +43,9 @@ import org.libtorrent4j.swig.settings_pack
  *
  * Tuned specifically for mobile Torrent-to-Telegram streaming:
  * - Persists DHT session state & per-torrent fast-resume data (off the alert thread).
+ * - Restores fast-resume data for BOTH `.torrent` files and magnet links to skip re-hashing.
  * - Caches static file metadata and `ContiguousByteTracker` once per torrent (no JNI string churn).
+ * - Supports rolling per-file focus windows and safe per-file release/deletion for multi-file torrents.
  * - Throttles `PieceFinishedAlert` snapshots to avoid CPU/SQLite/UI storms on fast networks.
  * - Tracks the contiguous edge so `TOP_PRIORITY` / deadlines are only updated when it advances.
  * - Caps torrent upload rate (64 KB/s) and stops seeding immediately after download finishes so
@@ -82,6 +87,7 @@ class LibTorrentEngine(
         val infoHash: String,
         val saveDir: File,
         @Volatile var selectedFileIndices: Set<Int>,
+        @Volatile var focusedFileIndices: Set<Int> = emptySet(),
         @Volatile var metadata: CachedMetadata? = null,
         @Volatile var lastSnapshotMs: Long = 0L,
         @Volatile var lastPrioritizedPiece: Int = -1
@@ -175,6 +181,8 @@ class LibTorrentEngine(
                     existing.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                     existing.resume()
                     publishSnapshot(request.taskId, existing, force = true)
+                } else if (tryRestoreMagnetFromResume(mgr, request.taskId, hashHex, saveDir)) {
+                    CrashLogger.info(TAG, "Restored magnet from fast-resume task=${request.taskId} hash=$hashHex")
                 } else {
                     CrashLogger.info(TAG, "Starting magnet task=${request.taskId} hash=$hashHex")
                     mgr.download(magnetUri, saveDir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
@@ -184,6 +192,38 @@ class LibTorrentEngine(
             CrashLogger.error(TAG, "Failed to start torrent ${request.taskId}", t)
             stateFlow.value = stateFlow.value.copy(errorMessage = t.message ?: "Torrent start failed")
         }
+    }
+
+    private fun tryRestoreMagnetFromResume(
+        mgr: SessionManager,
+        taskId: String,
+        infoHashHex: String,
+        saveDir: File
+    ): Boolean {
+        val resumeFile = resumeFileFor(infoHashHex)?.takeIf { it.exists() && it.length() > 0L }
+            ?: return false
+        return runCatching {
+            val bytes = resumeFile.readBytes()
+            val ec = error_code()
+            val rawParams = libtorrent.read_resume_data_ex(byte_vector(bytes), ec)
+            if (ec.value() != 0) {
+                CrashLogger.error(
+                    TAG,
+                    "Corrupt resume data for task=$taskId hash=$infoHashHex: ${ec.message()}, deleting"
+                )
+                resumeFile.delete()
+                return false
+            }
+            val params = AddTorrentParams(rawParams).apply {
+                setSavePath(saveDir.absolutePath)
+                setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+            }
+            SessionHandle(mgr.swig()).asyncAddTorrent(params)
+            true
+        }.onFailure {
+            CrashLogger.error(TAG, "Fast-resume restore failed for task=$taskId hash=$infoHashHex", it)
+            resumeFile.delete()
+        }.getOrDefault(false)
     }
 
     override suspend fun pause(taskId: String) = withContext(Dispatchers.IO) {
@@ -248,6 +288,59 @@ class LibTorrentEngine(
         publishSnapshot(taskId, handle, force = true)
     }
 
+    override suspend fun focusFiles(taskId: String, activeFileIndices: Set<Int>) = withContext(Dispatchers.IO) {
+        val task = handles[taskId] ?: return@withContext
+        task.focusedFileIndices = activeFileIndices
+        val handle = getValidHandle(taskId) ?: return@withContext
+        val meta = task.metadata ?: return@withContext
+        runCatching {
+            val effective = if (activeFileIndices.isEmpty()) {
+                task.selectedFileIndices.ifEmpty { (0 until meta.numFiles).toSet() }
+            } else {
+                activeFileIndices
+            }
+            handle.prioritizeFiles(buildFilePriorities(meta.numFiles, effective))
+            applyStrictSequentialPriorities(taskId, handle, force = true)
+        }.onFailure { CrashLogger.error(TAG, "focusFiles($taskId) failed", it) }
+    }
+
+    override suspend fun releaseFile(taskId: String, fileIndex: Int, deleteFile: Boolean): Unit =
+        withContext(Dispatchers.IO) {
+            val task = handles[taskId] ?: return@withContext
+            val handle = getValidHandle(taskId)
+            if (handle != null && handle.isValid) {
+                runCatching {
+                    handle.filePriority(fileIndex, Priority.IGNORE)
+                }.onFailure { CrashLogger.error(TAG, "filePriority IGNORE failed for $taskId/$fileIndex", it) }
+            }
+            if (deleteFile) {
+                val relPath = task.metadata?.staticFiles?.firstOrNull { it.index == fileIndex }?.path
+                    ?: return@withContext
+                val target = File(task.saveDir, relPath)
+                if (target.exists() && target.isFile) {
+                    val freedBytes = target.length()
+                    if (target.delete()) {
+                        CrashLogger.info(
+                            TAG,
+                            "Released file index=$fileIndex (${freedBytes}B freed) task=$taskId"
+                        )
+                        // Clean up empty parent directories without removing task.saveDir itself.
+                        var parent = target.parentFile
+                        while (parent != null && parent != task.saveDir) {
+                            val children = parent.listFiles()
+                            if (children != null && children.isEmpty()) {
+                                val next = parent.parentFile
+                                parent.delete()
+                                parent = next
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
     override fun observeState(taskId: String): Flow<TorrentState> =
         states.getOrPut(taskId) { MutableStateFlow(TorrentState(taskId = taskId)) }.asStateFlow()
 
@@ -296,7 +389,6 @@ class LibTorrentEngine(
             setInteger(settings_pack.int_types.aio_threads.swigValue(), 2)
             setInteger(settings_pack.int_types.active_downloads.swigValue(), 3)
             setInteger(settings_pack.int_types.active_seeds.swigValue(), 0)
-            // Keep modest seeding reciprocity without starving Telegram chunk uploads
             setInteger(settings_pack.int_types.upload_rate_limit.swigValue(), TORRENT_UPLOAD_CAP_BYTES_PER_SEC)
             setInteger(settings_pack.int_types.dht_upload_rate_limit.swigValue(), 8 * 1024)
             setInteger(settings_pack.int_types.max_queued_disk_bytes.swigValue(), 4 * 1024 * 1024)
@@ -338,7 +430,6 @@ class LibTorrentEngine(
             var tick = 0
             while (isActive && mgr.isRunning) {
                 if (handles.isEmpty()) {
-                    // Stop waking up CPU when no torrent handles exist.
                     break
                 }
                 for ((taskId, task) in handles) {
@@ -392,9 +483,24 @@ class LibTorrentEngine(
             try {
                 when (alert) {
                     is AddTorrentAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
-                        CrashLogger.info(TAG, "AddTorrentAlert task=$taskId")
+                        val task = handles[taskId] ?: return@handleByInfoHash
+                        val info = handle.torrentFile()?.takeIf { it.isValid }
+                        CrashLogger.info(
+                            TAG,
+                            "AddTorrentAlert task=$taskId hasMetadata=${info != null}"
+                        )
                         handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
-                        if (handle.torrentFile()?.isValid != true) {
+                        if (info != null) {
+                            // Fast-resume restored full metadata immediately!
+                            task.metadata = buildCachedMetadata(info)
+                            if (task.selectedFileIndices.isNotEmpty()) {
+                                handle.prioritizeFiles(
+                                    buildFilePriorities(info.numFiles(), task.selectedFileIndices)
+                                )
+                            }
+                            handle.resume()
+                            applyStrictSequentialPriorities(taskId, handle, force = true)
+                        } else {
                             runCatching {
                                 handle.forceReannounce()
                                 handle.forceDHTAnnounce()
@@ -433,7 +539,6 @@ class LibTorrentEngine(
                     is TorrentFinishedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
                         CrashLogger.info(TAG, "TorrentFinishedAlert task=$taskId — pausing to save battery & uplink")
                         publishSnapshot(taskId, handle, force = true)
-                        // Stop seeding immediately so battery & upload bandwidth go to Telegram.
                         runCatching {
                             handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT)
                             handle.pause()
@@ -546,7 +651,6 @@ class LibTorrentEngine(
 
         if (meta.numFiles <= 0) return
 
-        // QUERY_PIECES is required in libtorrent4j 2.x; without it status.pieces() is empty.
         val status = handle.status(TorrentHandle.QUERY_PIECES)
         val effectiveSelection = if (task.selectedFileIndices.isEmpty()) {
             (0 until meta.numFiles).toSet()
@@ -583,6 +687,7 @@ class LibTorrentEngine(
             totalSizeBytes = totalSelectedSize,
             downloadedBytes = totalSelectedDownloaded,
             contiguousBytes = totalSelectedContiguous,
+            pieceLength = meta.pieceLength,
             downloadSpeedBytesPerSec = status.downloadPayloadRate().toLong(),
             peers = status.numPeers(),
             isPaused = status.flags().and_(TorrentFlags.PAUSED).non_zero(),
@@ -606,13 +711,14 @@ class LibTorrentEngine(
         val pieceCount = pieces.size()
         if (pieceCount <= 0) return
 
-        val effectiveSelection = if (task.selectedFileIndices.isEmpty()) {
-            (0 until meta.numFiles).toSet()
-        } else {
+        val effectiveSelection = if (task.focusedFileIndices.isNotEmpty()) {
+            task.focusedFileIndices
+        } else if (task.selectedFileIndices.isNotEmpty()) {
             task.selectedFileIndices
+        } else {
+            (0 until meta.numFiles).toSet()
         }
 
-        // Find the first missing piece; skip JNI priority calls if the edge hasn't moved.
         var firstMissing = -1
         for (file in meta.staticFiles) {
             if (file.index !in effectiveSelection || file.sizeBytes <= 0L) continue
