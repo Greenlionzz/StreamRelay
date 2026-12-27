@@ -64,7 +64,13 @@ class SourceSearchManager(
         }
 
         val outcomes = deferred.map { it.await() }
-        val ranked = outcomes.flatMap { it.results }
+        val allResults = outcomes.flatMap { it.results }
+        val relevantOnly = if (queryTokens.isNotEmpty()) {
+            allResults.filter { it.relevanceScore > 0 }
+        } else {
+            allResults
+        }
+        val ranked = relevantOnly
             .sortedWith(
                 compareByDescending<SourceResult> { it.relevanceScore }
                     .thenByDescending { it.seeders ?: -1 }

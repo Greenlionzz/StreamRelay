@@ -11,23 +11,29 @@ import org.jsoup.Jsoup
  * Parses search cards and lazily resolves magnet links from detail pages.
  */
 class AudiobookBaySource(
-    private val htmlFetcher: (String) -> String = SourceHttp::fetchHtml
+    private val pageFetcher: (String) -> Pair<String, String> = SourceHttp::fetchHtmlWithUrl
 ) : AudiobookSource {
+
     override val id: String = ID
     override val name: String = "AudioBookBay"
 
     override suspend fun search(baseUrl: String, query: String): List<SourceResult> =
         withContext(Dispatchers.IO) {
             val cleanBase = baseUrl.trim().trimEnd('/')
-            val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
-            val url = "$cleanBase/?s=$encoded"
-            val html = htmlFetcher(url)
+            val normalizedQuery = SourceHttp.cleanSearchQuery(query)
+                .ifBlank { query.trim().lowercase() }
+            val encoded = URLEncoder.encode(normalizedQuery, StandardCharsets.UTF_8.name())
+            val url = "$cleanBase/?s=$encoded&tt=1"
+            val (finalUrl, html) = pageFetcher(url)
+            if (normalizedQuery.isNotBlank() && !finalUrl.contains("s=")) {
+                throw IllegalStateException("AudioBookBay redirected search to homepage")
+            }
             parseSearchHtml(cleanBase, html)
         }
 
     override suspend fun resolveMagnet(result: SourceResult): String = withContext(Dispatchers.IO) {
         if (!result.magnetUri.isNullOrBlank()) return@withContext result.magnetUri
-        val html = htmlFetcher(result.detailUrl)
+        val (_, html) = pageFetcher(result.detailUrl)
         parseDetailMagnet(html, result.title)
             ?: throw IllegalStateException("No info hash found on AudioBookBay page")
     }

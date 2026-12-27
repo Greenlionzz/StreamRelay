@@ -19,10 +19,11 @@ class ExttoSource(
     override suspend fun search(baseUrl: String, query: String): List<SourceResult> =
         withContext(Dispatchers.IO) {
             val cleanBase = baseUrl.trim().trimEnd('/')
-            val effectiveQuery = if (query.contains("audiobook", ignoreCase = true)) {
-                query.trim()
+            val cleaned = SourceHttp.cleanSearchQuery(query).ifBlank { query.trim() }
+            val effectiveQuery = if (cleaned.contains("audiobook", ignoreCase = true)) {
+                cleaned
             } else {
-                "${query.trim()} audiobook"
+                "$cleaned audiobook"
             }
             val encoded = URLEncoder.encode(effectiveQuery, StandardCharsets.UTF_8.name())
             val url = "$cleanBase/browse/?q=$encoded"

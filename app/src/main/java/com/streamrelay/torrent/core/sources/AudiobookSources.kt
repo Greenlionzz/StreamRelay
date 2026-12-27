@@ -42,7 +42,9 @@ object SourceHttp {
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-    fun fetchHtml(url: String): String {
+    fun fetchHtml(url: String): String = fetchHtmlWithUrl(url).second
+
+    fun fetchHtmlWithUrl(url: String): Pair<String, String> {
         val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
@@ -54,6 +56,7 @@ object SourceHttp {
         }
         return try {
             val code = conn.responseCode
+            val finalUrl = conn.url?.toString() ?: url
             val body = runCatching {
                 (if (code in 200..299) conn.inputStream else conn.errorStream)
                     ?.bufferedReader(Charsets.UTF_8)
@@ -66,11 +69,21 @@ object SourceHttp {
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code")
             }
-            body
+            finalUrl to body
         } finally {
             conn.disconnect()
         }
     }
+
+    /** Strips edition noise like `(Unabridged)`, subtitles after `:`, and punctuation for cleaner search queries. */
+    fun cleanSearchQuery(raw: String): String =
+        raw.substringBefore(':')
+            .replace(Regex("""\([^)]*\)"""), " ")
+            .replace(Regex("""\[[^\]]*\]"""), " ")
+            .replace(Regex("""[^a-zA-Z0-9\s]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .lowercase()
 
     private fun looksLikeChallenge(html: String): Boolean {
         val lower = html.lowercase()

@@ -44,7 +44,7 @@ class SourceParserTest {
         """.trimIndent()
 
         val source = AudiobookBaySource { url ->
-            if (url.contains("?s=")) searchHtml else detailHtml
+            url to if (url.contains("?s=")) searchHtml else detailHtml
         }
         val results = source.search("https://audiobookbay.lu", "Dune")
         assertEquals(2, results.size)
@@ -92,5 +92,25 @@ class SourceParserTest {
         val exact = SourceHttp.scoreMatch(query, "Project Hail Mary - Andy Weir (M4B)")
         val partial = SourceHttp.scoreMatch(query, "The Martian - Andy Weir")
         assertTrue("Expected exact ($exact) > partial ($partial)", exact > partial)
+    }
+
+    @Test
+    fun `audiobookbay normalizes query with lowercase and tt=1`() = runBlocking {
+        var requestedUrl = ""
+        val source = AudiobookBaySource { url ->
+            requestedUrl = url
+            url to "<html><body></body></html>"
+        }
+        source.search("https://audiobookbay.lu", "Dune: Messiah (Unabridged)")
+        assertEquals("https://audiobookbay.lu/?s=dune&tt=1", requestedUrl)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun `audiobookbay rejects redirect to homepage instead of returning random books`() = runBlocking {
+        val source = AudiobookBaySource { _ ->
+            "https://audiobookbay.lu/" to "<html><body><div class='post'><div class='postTitle'><h2><a href='/abss/random/'>Random</a></h2></div></div></body></html>"
+        }
+        source.search("https://audiobookbay.lu", "Dune")
+        Unit
     }
 }
