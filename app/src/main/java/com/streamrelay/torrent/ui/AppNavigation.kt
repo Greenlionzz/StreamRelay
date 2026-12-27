@@ -111,6 +111,7 @@ fun StreamRelayAppNav(
 ) {
     val mainState by mainViewModel.uiState.collectAsStateWithLifecycle()
     val hasUnseenCrash by CrashLogger.hasUnseenCrash.collectAsStateWithLifecycle()
+    val showCrashUi = CrashLogger.isEnabled && hasUnseenCrash
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -123,7 +124,7 @@ fun StreamRelayAppNav(
         }
     }
 
-    if (showCrashLog) {
+    if (CrashLogger.isEnabled && showCrashLog) {
         CrashLogDialog(
             onDismiss = {
                 CrashLogger.dismissCrashBanner()
@@ -135,8 +136,8 @@ fun StreamRelayAppNav(
     if (mainState.authState !is TelegramAuthState.Ready) {
         TelegramLoginScreen(
             state = mainState,
-            hasUnseenCrash = hasUnseenCrash,
-            onOpenCrashLog = { showCrashLog = true },
+            hasUnseenCrash = showCrashUi,
+            onOpenCrashLog = { if (CrashLogger.isEnabled) showCrashLog = true },
             snackbarHostState = snackbarHostState,
             viewModel = mainViewModel
         )
@@ -272,25 +273,27 @@ fun StreamRelayAppNav(
             ) {
                 Icon(Icons.Filled.Settings, contentDescription = "Settings", modifier = Modifier.size(20.dp))
             }
-            Box {
-                FilledTonalIconButton(
-                    onClick = { showCrashLog = true },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = RelayColors.SurfaceCard,
-                        contentColor = if (hasUnseenCrash) RelayColors.Coral else RelayColors.TextSecondary
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log", modifier = Modifier.size(20.dp))
-                }
-                if (hasUnseenCrash) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(RelayColors.Coral)
-                    )
+            if (CrashLogger.isEnabled) {
+                Box {
+                    FilledTonalIconButton(
+                        onClick = { showCrashLog = true },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = RelayColors.SurfaceCard,
+                            contentColor = if (showCrashUi) RelayColors.Coral else RelayColors.TextSecondary
+                        ),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log", modifier = Modifier.size(20.dp))
+                    }
+                    if (showCrashUi) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(RelayColors.Coral)
+                        )
+                    }
                 }
             }
         }
@@ -298,7 +301,7 @@ fun StreamRelayAppNav(
 
     val tabContent: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod) {
-            if (hasUnseenCrash) {
+            if (showCrashUi) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     CrashBannerCard(onClick = { showCrashLog = true })
                 }
@@ -363,6 +366,7 @@ fun StreamRelayAppNav(
                         onAddFeed = rssViewModel::addFeed,
                         onDeleteFeed = rssViewModel::deleteFeed,
                         onRefreshAll = rssViewModel::refreshAll,
+                        onLoadMore = rssViewModel::loadMore,
                         onTransferItem = { item ->
                             rssViewModel.transferItem(
                                 item = item,

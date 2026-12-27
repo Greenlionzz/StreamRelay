@@ -24,7 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -51,15 +51,23 @@ fun RelayBottomSheet(
     }
 }
 
-private fun Modifier.sheetGlow(): Modifier = drawBehind {
-    if (size.minDimension <= 0f) return@drawBehind
-    // Each radius stops short of the top edge, so no seam shows under the drag handle.
-    fun glow(color: Color, center: Offset) {
-        val radius = minOf(size.width * 0.9f, center.y)
-        drawRect(Brush.radialGradient(listOf(color, Color.Transparent), center, radius))
+private fun Modifier.sheetGlow(): Modifier = drawWithCache {
+    if (size.minDimension <= 0f) {
+        return@drawWithCache onDrawBehind {}
     }
-    glow(Color(0x2EF5A623), Offset(0f, size.height * 0.4f))
-    glow(Color(0x268B5CF6), Offset(size.width, size.height * 0.75f))
+    // Each radius stops short of the top edge, so no seam shows under the drag handle.
+    val c1 = Offset(0f, size.height * 0.4f)
+    val r1 = minOf(size.width * 0.9f, c1.y)
+    val b1 = Brush.radialGradient(listOf(Color(0x2EF5A623), Color.Transparent), c1, r1)
+
+    val c2 = Offset(size.width, size.height * 0.75f)
+    val r2 = minOf(size.width * 0.9f, c2.y)
+    val b2 = Brush.radialGradient(listOf(Color(0x268B5CF6), Color.Transparent), c2, r2)
+
+    onDrawBehind {
+        drawRect(b1)
+        drawRect(b2)
+    }
 }
 
 /** Title row used above lists and grids. */

@@ -228,6 +228,10 @@ fun DiscoverScreen(
             }
 
             else -> {
+                val showFeatured = state.selectedGenreLabel == "Top Charts" && state.query.isBlank()
+                val gridBooks = androidx.compose.runtime.remember(state.books, showFeatured) {
+                    if (showFeatured) state.books.drop(1) else state.books
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 156.dp),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
@@ -235,20 +239,23 @@ fun DiscoverScreen(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    val showFeatured = state.selectedGenreLabel == "Top Charts" && state.query.isBlank()
                     if (showFeatured) {
-                        item(key = "featured", span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "featured", contentType = "featured", span = { GridItemSpan(maxLineSpan) }) {
                             val top = state.books.first()
                             FeaturedBookCard(book = top, onClick = { onBookClick(top) })
                         }
                     }
-                    item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "header", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
                         RelaySectionHeader(
                             title = if (showFeatured) "Trending Audiobooks" else state.selectedGenreLabel,
                             trailing = "${state.books.size} titles"
                         )
                     }
-                    items(if (showFeatured) state.books.drop(1) else state.books, key = { it.id }) { book ->
+                    items(
+                        items = gridBooks,
+                        key = { it.id },
+                        contentType = { "book" }
+                    ) { book ->
                         DiscoverBookCard(book = book, onClick = { onBookClick(book) })
                     }
                 }
@@ -331,29 +338,30 @@ private fun DiscoverBookCard(
     book: DiscoverBook,
     onClick: () -> Unit
 ) {
+    val displayTitle = androidx.compose.runtime.remember(book.title) { shortTitle(book.title) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         CoverImage(
             url = book.coverUrl,
             contentDescription = book.title,
             cornerRadius = 14.dp,
             iconSize = 36.dp,
+            decodeSizePx = 360,
+            showBorder = false,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .shadow(10.dp, RoundedCornerShape(14.dp))
         )
         Column(
             modifier = Modifier.padding(horizontal = 2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = shortTitle(book.title),
+                text = displayTitle,
                 style = MaterialTheme.typography.titleSmall,
                 color = RelayColors.TextPrimary,
                 maxLines = 2,

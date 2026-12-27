@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -70,6 +71,7 @@ fun RssScreen(
     onAddFeed: (String) -> Unit,
     onDeleteFeed: (String) -> Unit,
     onRefreshAll: () -> Unit,
+    onLoadMore: () -> Unit,
     onTransferItem: (RssItemEntity) -> Unit,
     onSearchSources: (RssItemEntity) -> Unit,
     onSaveWantToRead: (RssItemEntity) -> Unit,
@@ -212,7 +214,7 @@ fun RssScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(state.items, key = { it.id }) { item ->
+                items(state.items, key = { it.id }, contentType = { "rss_item" }) { item ->
                     RssItemCard(
                         item = item,
                         dateLabel = dateFormat.format(Date(item.publishedAt)),
@@ -221,6 +223,39 @@ fun RssScreen(
                         onSearchSources = { onSearchSources(item) },
                         onSaveWantToRead = { onSaveWantToRead(item) }
                     )
+                }
+                if (state.canLoadMore) {
+                    item(key = "load_more", contentType = "load_more", span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            FilledTonalButton(
+                                enabled = !state.isLoadingMore && !state.isRefreshing,
+                                onClick = onLoadMore,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RelayColors.SurfaceHigh,
+                                    contentColor = RelayColors.TextPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+                            ) {
+                                if (state.isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        color = RelayColors.Amber,
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Loading more…")
+                                } else {
+                                    Text("Load More")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -199,29 +199,42 @@ fun RelayProgressBar(
     }
 }
 
-/** Rounded poster/cover art with tonal obsidian placeholder. */
+/** Rounded poster/cover art with sized Coil decoding and tonal obsidian placeholder. */
 @Composable
 fun CoverImage(
     url: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 14.dp,
-    iconSize: Dp = 28.dp
+    iconSize: Dp = 28.dp,
+    decodeSizePx: Int = 420,
+    showBorder: Boolean = true
 ) {
+    val shape = androidx.compose.runtime.remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val imageModel = androidx.compose.runtime.remember(url, decodeSizePx) {
+        if (url.isNullOrBlank()) {
+            null
+        } else {
+            coil3.request.ImageRequest.Builder(context)
+                .data(url)
+                .size(decodeSizePx, decodeSizePx)
+                .precision(coil3.size.Precision.INEXACT)
+                .build()
+        }
+    }
+    val baseModifier = modifier
+        .clip(shape)
+        .let { if (showBorder) it.border(GlassBorder, shape) else it }
+        .background(RelayColors.SurfaceCard)
+
     Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(cornerRadius))
-            .border(GlassBorder, RoundedCornerShape(cornerRadius))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(RelayColors.SurfaceHigh, RelayColors.SurfaceCard)
-                )
-            ),
+        modifier = baseModifier,
         contentAlignment = Alignment.Center
     ) {
-        if (!url.isNullOrBlank()) {
+        if (imageModel != null) {
             AsyncImage(
-                model = url,
+                model = imageModel,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

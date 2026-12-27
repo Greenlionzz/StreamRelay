@@ -127,14 +127,16 @@ internal fun TelegramLoginScreen(
                     )
                 },
                 actions = {
-                    FilledTonalIconButton(
-                        onClick = onOpenCrashLog,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = RelayColors.SurfaceCard,
-                            contentColor = RelayColors.TextSecondary
-                        )
-                    ) {
-                        Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log")
+                    if (CrashLogger.isEnabled) {
+                        FilledTonalIconButton(
+                            onClick = onOpenCrashLog,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = RelayColors.SurfaceCard,
+                                contentColor = RelayColors.TextSecondary
+                            )
+                        ) {
+                            Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log")
+                        }
                     }
                 }
             )
@@ -162,7 +164,7 @@ internal fun TelegramLoginScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    if (hasUnseenCrash) {
+                    if (CrashLogger.isEnabled && hasUnseenCrash) {
                         CrashBannerCard(onClick = onOpenCrashLog)
                     }
                     Box(
