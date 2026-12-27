@@ -2,17 +2,22 @@ package com.streamrelay.torrent.core.telegram
 
 import android.content.Context
 import android.os.Build
-import android.util.Log
+import com.streamrelay.torrent.core.logging.CrashLogger
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
@@ -25,6 +30,8 @@ class TdLibTelegramClient(
     private val context: Context
 ) : TelegramClient {
 
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val _authState = MutableStateFlow<TelegramAuthState>(TelegramAuthState.Uninitialized)
     override val authState: StateFlow<TelegramAuthState> = _authState.asStateFlow()
 
@@ -34,7 +41,14 @@ class TdLibTelegramClient(
     @Volatile
     private var pendingCredentials: TelegramCredentials? = null
 
-    private val uploadListeners = ConcurrentHashMap<Long, (UploadUpdate) -> Unit>()
+    private data class UploadEntry(
+        val chatId: Long,
+        val fileId: Int,
+        val callback: (UploadUpdate) -> Unit
+    )
+
+    private val uploadListeners = ConcurrentHashMap<Long, UploadEntry>()
+    private val fileIdToMessageId = ConcurrentHashMap<Int, Long>()
 
     private sealed interface UploadUpdate {
         data class Progress(val uploaded: Long, val total: Long) : UploadUpdate
@@ -131,16 +145,24 @@ class TdLibTelegramClient(
         ) as TdApi.Message
 
         val tempMsgId = sentMessage.id
+        val tdFileId = (sentMessage.content as? TdApi.MessageDocument)?.document?.document?.id ?: -1
+        val completed = AtomicBoolean(false)
         trySend(TelegramUploadEvent.Started(tempMsgId))
 
         val docSize = file.length()
-        val listener: (UploadUpdate) -> Unit = { update ->
+        val entry = UploadEntry(chatId, tdFileId) { update ->
             when (update) {
                 is UploadUpdate.Progress -> {
-                    trySend(TelegramUploadEvent.Progress(update.uploaded, update.total.coerceAtLeast(docSize)))
+                    trySend(
+                        TelegramUploadEvent.Progress(
+                            update.uploaded,
+                            update.total.coerceAtLeast(docSize)
+                        )
+                    )
                 }
 
                 is UploadUpdate.Sent -> {
+                    completed.set(true)
                     val doc = extractDocument(update.message)
                     if (doc != null) {
                         trySend(TelegramUploadEvent.Completed(doc))
@@ -151,15 +173,30 @@ class TdLibTelegramClient(
                 }
 
                 is UploadUpdate.Failed -> {
+                    completed.set(true)
                     close(IllegalStateException(update.error))
                 }
             }
         }
 
-        uploadListeners[tempMsgId] = listener
+        uploadListeners[tempMsgId] = entry
+        if (tdFileId != -1) {
+            fileIdToMessageId[tdFileId] = tempMsgId
+        }
 
         awaitClose {
             uploadListeners.remove(tempMsgId)
+            if (tdFileId != -1) {
+                fileIdToMessageId.remove(tdFileId, tempMsgId)
+            }
+            // Delete pending message so TDLib aborts the orphaned background upload.
+            if (!completed.get()) {
+                cleanupScope.launch {
+                    runCatching {
+                        send(TdApi.DeleteMessages(chatId, longArrayOf(tempMsgId), true))
+                    }
+                }
+            }
         }
     }
 
@@ -172,6 +209,8 @@ class TdLibTelegramClient(
         if (messageIds.isEmpty()) return
         runCatching {
             send(TdApi.DeleteMessages(chatId, messageIds.toLongArray(), true))
+        }.onFailure {
+            CrashLogger.error(TAG, "deleteMessages failed for chatId=$chatId", it)
         }
     }
 
@@ -180,25 +219,37 @@ class TdLibTelegramClient(
             is TdApi.UpdateAuthorizationState -> handleAuthState(obj.authorizationState)
 
             is TdApi.UpdateMessageSendSucceeded -> {
-                val oldId = obj.oldMessageId
-                uploadListeners.remove(oldId)?.invoke(UploadUpdate.Sent(obj.message))
+                val entry = uploadListeners.remove(obj.oldMessageId)
+                if (entry != null) {
+                    if (entry.fileId != -1) {
+                        fileIdToMessageId.remove(entry.fileId, obj.oldMessageId)
+                    }
+                    entry.callback(UploadUpdate.Sent(obj.message))
+                }
             }
 
             is TdApi.UpdateMessageSendFailed -> {
-                val oldId = obj.oldMessageId
-                uploadListeners.remove(oldId)?.invoke(
-                    UploadUpdate.Failed(obj.error?.message ?: "Upload failed")
-                )
+                val entry = uploadListeners.remove(obj.oldMessageId)
+                if (entry != null) {
+                    if (entry.fileId != -1) {
+                        fileIdToMessageId.remove(entry.fileId, obj.oldMessageId)
+                    }
+                    val msg = obj.error?.message ?: "Upload failed"
+                    CrashLogger.error(TAG, "TDLib upload failed (code=${obj.error?.code}): $msg")
+                    entry.callback(UploadUpdate.Failed(msg))
+                }
             }
 
             is TdApi.UpdateFile -> {
-                val remote = obj.file.remote ?: return
-                if (remote.isUploadingActive && remote.uploadedSize > 0) {
-                    val total = obj.file.expectedSize.coerceAtLeast(obj.file.size)
-                    uploadListeners.values.forEach {
-                        it(UploadUpdate.Progress(remote.uploadedSize, total))
-                    }
-                }
+                val file = obj.file ?: return
+                val remote = file.remote ?: return
+                if (!remote.isUploadingActive || remote.uploadedSize <= 0) return
+
+                // Route progress strictly to the owning message instead of broadcasting to all uploads.
+                val msgId = fileIdToMessageId[file.id] ?: return
+                val entry = uploadListeners[msgId] ?: return
+                val total = file.expectedSize.coerceAtLeast(file.size)
+                entry.callback(UploadUpdate.Progress(remote.uploadedSize, total))
             }
         }
     }
@@ -221,7 +272,7 @@ class TdLibTelegramClient(
                     systemLanguageCode = "en"
                     deviceModel = Build.MODEL ?: "Android"
                     systemVersion = Build.VERSION.RELEASE ?: "Android"
-                    applicationVersion = "1.0.0"
+                    applicationVersion = "1.0.5"
                 }
                 client?.send(params) { res ->
                     if (res is TdApi.Error) {
@@ -263,7 +314,7 @@ class TdLibTelegramClient(
             c.send(function) { result ->
                 if (!cont.isActive) return@send
                 if (result is TdApi.Error) {
-                    Log.w(TAG, "TDLib error ${result.code}: ${result.message}")
+                    CrashLogger.error(TAG, "TDLib error ${result.code}: ${result.message}")
                     cont.resumeWithException(IllegalStateException("${result.code}: ${result.message}"))
                 } else {
                     cont.resume(result)

@@ -688,7 +688,7 @@ private fun AddTorrentDialog(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = deleteChunks, onCheckedChange = { deleteChunks = it })
-                    Text("Delete temp chunks after upload", style = MaterialTheme.typography.bodySmall)
+                    Text("Clean up temp & downloaded files after upload", style = MaterialTheme.typography.bodySmall)
                 }
             }
         },

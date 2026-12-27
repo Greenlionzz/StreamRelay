@@ -21,6 +21,7 @@ import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.ui.ByteFormat
 import com.streamrelay.torrent.ui.MainActivity
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -57,19 +58,25 @@ class TorrentPipelineService : LifecycleService() {
             ACTION_START, ACTION_RESUME -> if (taskId != null) startTask(taskId)
 
             ACTION_PAUSE -> if (taskId != null) {
-                CrashLogger.info(TAG, "ACTION_PAUSE task=$taskId")
-                activeJobs.remove(taskId)?.cancel()
-                lifecycleScope.launch {
-                    coordinator.pause(taskId)
+                val runningJob = activeJobs.remove(taskId)
+                if (runningJob == null) {
+                    CrashLogger.info(TAG, "Ignoring ACTION_PAUSE for inactive task=$taskId")
                     stopIfIdle()
+                } else {
+                    CrashLogger.info(TAG, "ACTION_PAUSE task=$taskId")
+                    runningJob.cancel()
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        coordinator.pause(taskId)
+                        stopIfIdle()
+                    }
                 }
             }
 
             ACTION_CANCEL -> if (taskId != null) {
-                val deleteFiles = intent.getBooleanExtra(EXTRA_DELETE_FILES, false)
+                val deleteFiles = intent.getBooleanExtra(EXTRA_DELETE_FILES, true)
                 CrashLogger.info(TAG, "ACTION_CANCEL task=$taskId deleteFiles=$deleteFiles")
                 activeJobs.remove(taskId)?.cancel()
-                lifecycleScope.launch {
+                lifecycleScope.launch(Dispatchers.IO) {
                     coordinator.cancel(taskId, deleteFiles)
                     stopIfIdle()
                 }
@@ -104,7 +111,7 @@ class TorrentPipelineService : LifecycleService() {
         )
         startNotificationUpdater()
 
-        val job = lifecycleScope.launch {
+        val job = lifecycleScope.launch(Dispatchers.IO) {
             var finalStatus = TorrentPipelineStatus.CANCELLED
             var finalName = "StreamRelay"
             try {
@@ -347,7 +354,7 @@ class TorrentPipelineService : LifecycleService() {
             )
         }
 
-        fun cancel(context: Context, taskId: String, deleteFiles: Boolean = false) {
+        fun cancel(context: Context, taskId: String, deleteFiles: Boolean = true) {
             context.startService(
                 Intent(context, TorrentPipelineService::class.java).apply {
                     action = ACTION_CANCEL

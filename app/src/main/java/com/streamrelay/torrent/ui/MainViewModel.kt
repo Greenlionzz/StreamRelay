@@ -85,6 +85,9 @@ class MainViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            pruneOrphanedCacheDirs()
+        }
         viewModelScope.launch {
             val saved = appPreferences.prefs.first()
             if (saved.hasCredentials) {
@@ -97,6 +100,18 @@ class MainViewModel(
             telegramClient.authState.collect { state ->
                 if (state is TelegramAuthState.Ready) {
                     refreshChannels()
+                }
+            }
+        }
+    }
+
+    private suspend fun pruneOrphanedCacheDirs() {
+        runCatching {
+            val activeIds = torrentTaskDao.activeTasks().map { it.id }.toSet()
+            val torrentsDir = File(app.cacheDir, "torrents")
+            torrentsDir.listFiles()?.forEach { child ->
+                if (child.isDirectory && child.name !in activeIds) {
+                    child.deleteRecursively()
                 }
             }
         }
@@ -220,9 +235,13 @@ class MainViewModel(
 
     fun resumeTorrent(id: String) = TorrentPipelineService.resume(app, id)
 
-    fun cancelTorrent(id: String) = TorrentPipelineService.cancel(app, id, deleteFiles = false)
+    fun cancelTorrent(id: String) = TorrentPipelineService.cancel(app, id, deleteFiles = true)
 
-    fun deleteTask(id: String) = viewModelScope.launch {
+    fun deleteTask(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        val task = torrentTaskDao.byId(id)
+        if (task != null) {
+            File(task.saveDir).deleteRecursively()
+        }
         torrentTaskDao.deleteById(id)
     }
 
