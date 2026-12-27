@@ -1,5 +1,6 @@
 package com.streamrelay.torrent.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,8 +22,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -32,17 +38,32 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-/** Bottom sheet with a near-opaque glass pane: soft glows for depth, text stays readable. */
+/** How many sheets are on screen; the app behind them is blurred while this is above zero. */
+private var openSheetCount by mutableIntStateOf(0)
+
+private val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+/** Blurs the screen behind an open [RelayBottomSheet] (Android 12 and newer). */
+fun Modifier.blurBehindSheets(): Modifier =
+    if (canBlur && openSheetCount > 0) blur(24.dp) else this
+
+/** Frosted bottom sheet. Before Android 12 there is no blur, so the pane is fully opaque. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RelayBottomSheet(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    DisposableEffect(Unit) {
+        openSheetCount++
+        onDispose { openSheetCount-- }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RelayColors.SurfaceLow,
+        containerColor = if (canBlur) RelayColors.SurfaceLow else RelayColors.SurfaceLow.copy(alpha = 1f),
+        // The translucent colour is not in the Material scheme, so text colour must be set here.
+        contentColor = RelayColors.TextPrimary,
         dragHandle = { SheetDragHandle() }
     ) {
         Column(modifier = Modifier.fillMaxWidth().sheetGlow()) {
