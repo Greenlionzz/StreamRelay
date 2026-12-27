@@ -100,14 +100,22 @@ class LibTorrentEngine : TorrentEngine {
                     stateFlow.value = stateFlow.value.copy(errorMessage = "Invalid magnet URI")
                     return@withContext
                 }
+                val existing = findHandle(mgr, hashHex)
                 handles[request.taskId] = TaskHandle(
                     taskId = request.taskId,
                     infoHash = hashHex,
                     saveDir = saveDir,
                     selectedFileIndices = request.selectedFileIndices
                 )
-                CrashLogger.info(TAG, "Starting magnet task=${request.taskId} hash=$hashHex")
-                mgr.download(magnetUri, saveDir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                if (existing != null && existing.isValid) {
+                    CrashLogger.info(TAG, "Reusing existing magnet handle task=${request.taskId} hash=$hashHex")
+                    existing.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                    existing.resume()
+                    publishSnapshot(request.taskId, existing)
+                } else {
+                    CrashLogger.info(TAG, "Starting magnet task=${request.taskId} hash=$hashHex")
+                    mgr.download(magnetUri, saveDir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                }
             }
         } catch (t: Throwable) {
             CrashLogger.error(TAG, "Failed to start torrent ${request.taskId}", t)
@@ -184,6 +192,10 @@ class LibTorrentEngine : TorrentEngine {
             setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), true)
+            setString(
+                settings_pack.string_types.dht_bootstrap_nodes.swigValue(),
+                DHT_BOOTSTRAP_NODES
+            )
         }
         val mgr = SessionManager()
         mgr.addListener(alertListener)
@@ -460,5 +472,7 @@ class LibTorrentEngine : TorrentEngine {
         const val POLL_INTERVAL_MS = 1_000L
         const val DEADLINE_STEP_MS = 250
         const val SEQUENTIAL_WINDOW_PIECES = 16
+        const val DHT_BOOTSTRAP_NODES =
+            "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.libtorrent.org:25401"
     }
 }

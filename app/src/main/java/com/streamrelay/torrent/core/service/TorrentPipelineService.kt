@@ -12,10 +12,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.ui.ByteFormat
+import com.streamrelay.torrent.ui.MainActivity
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -48,12 +50,19 @@ class TorrentPipelineService : LifecycleService() {
 
         when (intent?.action) {
             ACTION_START, ACTION_RESUME -> if (taskId != null) startTask(taskId)
+
             ACTION_PAUSE -> if (taskId != null) {
-                lifecycleScope.launch { coordinator.pause(taskId) }
+                CrashLogger.info(TAG, "ACTION_PAUSE task=$taskId")
+                activeJobs.remove(taskId)?.cancel()
+                lifecycleScope.launch {
+                    coordinator.pause(taskId)
+                    stopIfIdle()
+                }
             }
 
             ACTION_CANCEL -> if (taskId != null) {
                 val deleteFiles = intent.getBooleanExtra(EXTRA_DELETE_FILES, false)
+                CrashLogger.info(TAG, "ACTION_CANCEL task=$taskId deleteFiles=$deleteFiles")
                 activeJobs.remove(taskId)?.cancel()
                 lifecycleScope.launch {
                     coordinator.cancel(taskId, deleteFiles)
@@ -61,18 +70,23 @@ class TorrentPipelineService : LifecycleService() {
                 }
             }
         }
-        return START_STICKY
+        // START_NOT_STICKY prevents Android from re-delivering stale cancel/start intents after kill.
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         notificationJob?.cancel()
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
+        notificationManager.cancel(NOTIFICATION_ID)
         super.onDestroy()
     }
 
     private fun startTask(taskId: String) {
-        if (activeJobs[taskId]?.isActive == true) return
+        if (activeJobs[taskId]?.isActive == true) {
+            CrashLogger.info(TAG, "Ignoring duplicate startTask for active task=$taskId")
+            return
+        }
         startForegroundCompat(
             buildNotification(
                 PipelineProgress(
@@ -85,10 +99,20 @@ class TorrentPipelineService : LifecycleService() {
         startNotificationUpdater()
 
         val job = lifecycleScope.launch {
+            var finalStatus = TorrentPipelineStatus.CANCELLED
+            var finalName = "StreamRelay"
             try {
-                coordinator.run(taskId)
+                finalStatus = coordinator.run(taskId)
+                finalName = coordinator.progress.value[taskId]?.name?.ifBlank { "StreamRelay" }
+                    ?: "StreamRelay"
             } finally {
                 activeJobs.remove(taskId)
+                if (finalStatus == TorrentPipelineStatus.COMPLETED) {
+                    postFinishedNotification(taskId, finalName, "Upload completed")
+                } else if (finalStatus == TorrentPipelineStatus.FAILED) {
+                    val err = coordinator.progress.value[taskId]?.errorMessage ?: "Upload failed"
+                    postFinishedNotification(taskId, finalName, err)
+                }
                 stopIfIdle()
             }
         }
@@ -99,9 +123,10 @@ class TorrentPipelineService : LifecycleService() {
         if (notificationJob?.isActive == true) return
         notificationJob = lifecycleScope.launch {
             while (isActive) {
+                if (activeJobs.isEmpty()) break
                 val snapshot = coordinator.progress.value
-                val current = snapshot.values.firstOrNull { !it.status.isTerminal }
-                    ?: snapshot.values.firstOrNull()
+                val current = activeJobs.keys.firstNotNullOfOrNull { snapshot[it] }
+                    ?: snapshot.values.firstOrNull { !it.status.isTerminal }
                 if (current != null) {
                     notificationManager.notify(NOTIFICATION_ID, buildNotification(current))
                 }
@@ -113,9 +138,24 @@ class TorrentPipelineService : LifecycleService() {
     private fun stopIfIdle() {
         if (activeJobs.isEmpty()) {
             notificationJob?.cancel()
-            stopForeground(STOP_FOREGROUND_DETACH)
+            notificationJob = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            notificationManager.cancel(NOTIFICATION_ID)
             stopSelf()
         }
+    }
+
+    private fun postFinishedNotification(taskId: String, title: String, message: String) {
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setContentIntent(openAppIntent())
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        notificationManager.notify(DONE_NOTIFICATION_BASE_ID + (taskId.hashCode() and 0x7FFF), notification)
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -152,6 +192,7 @@ class TorrentPipelineService : LifecycleService() {
             .setContentTitle(title)
             .setContentText("DL ${progress.downloadPercent}%$dlSpeed · UL ${progress.uploadPercent}%$ulSpeed")
             .setSubText(statusLabel)
+            .setContentIntent(openAppIntent())
             .setOngoing(!progress.status.isTerminal)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -168,14 +209,28 @@ class TorrentPipelineService : LifecycleService() {
         return builder.build()
     }
 
+    private fun openAppIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            this,
+            REQ_OPEN_APP,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun pendingIntent(action: String, taskId: String, requestCode: Int): PendingIntent {
         val intent = Intent(this, TorrentPipelineService::class.java).apply {
             this.action = action
             putExtra(EXTRA_TASK_ID, taskId)
         }
+        // Include taskId hash so PendingIntent stays unique per task and updates cleanly.
+        val code = requestCode + (taskId.hashCode() and 0x0FFF)
         return PendingIntent.getService(
             this,
-            requestCode,
+            code,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -193,16 +248,19 @@ class TorrentPipelineService : LifecycleService() {
     }
 
     companion object {
+        private const val TAG = "TorrentPipelineService"
         const val CHANNEL_ID = "streamrelay_pipeline"
         const val NOTIFICATION_ID = 7001
+        private const val DONE_NOTIFICATION_BASE_ID = 7100
         const val ACTION_START = "com.streamrelay.torrent.START"
         const val ACTION_PAUSE = "com.streamrelay.torrent.PAUSE"
         const val ACTION_RESUME = "com.streamrelay.torrent.RESUME"
         const val ACTION_CANCEL = "com.streamrelay.torrent.CANCEL"
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_DELETE_FILES = "delete_files"
-        private const val REQ_PAUSE_RESUME = 7002
-        private const val REQ_CANCEL = 7003
+        private const val REQ_OPEN_APP = 7000
+        private const val REQ_PAUSE_RESUME = 8000
+        private const val REQ_CANCEL = 16000
 
         fun start(context: Context, taskId: String) {
             ContextCompat.startForegroundService(
