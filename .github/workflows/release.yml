@@ -78,6 +78,28 @@ jobs:
             echo "STREAMRELAY_KEY_PASSWORD=$RAND_PASS" >> "$GITHUB_ENV"
           fi
 
+      - name: Configure Maven Central mirror (avoid 429 rate limits)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/maven-central-mirror.gradle.kts" <<'EOF'
+          gradle.settingsEvaluated {
+              pluginManagement.repositories.all {
+                  if (this is org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                      if (url.toString().startsWith("https://repo.maven.apache.org/maven2")) {
+                          setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+              dependencyResolutionManagement.repositories.all {
+                  if (this is org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                      if (url.toString().startsWith("https://repo.maven.apache.org/maven2")) {
+                          setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          EOF
+
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
