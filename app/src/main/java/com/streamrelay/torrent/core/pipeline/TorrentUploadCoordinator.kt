@@ -206,6 +206,12 @@ class TorrentUploadCoordinator(
                     "Threshold reached task=${task.id} contiguous=${bufferedState.contiguousBytes}B -> starting uploads"
                 )
 
+                // Detect tasks started before threshold-sized chunk 0 (v1.0.3 and earlier) so resume
+                // never shifts chunk boundaries and re-uploads already completed bytes.
+                val legacyFixedChunkLayout = completedChunks.isNotEmpty() &&
+                    uploadedBytesCommitted == completedChunks.size.toLong() * chunkSize &&
+                    thresholdBytes < chunkSize
+
                 // Build deterministic chunk plan across all selected files.
                 val filePlans = selectedFiles.map { file ->
                     val fileThreshold = computeThresholdBytes(
@@ -213,12 +219,23 @@ class TorrentUploadCoordinator(
                         thresholdPercent = task.thresholdPercent,
                         chunkSizeBytes = chunkSize
                     )
+                    val firstChunk = if (file.index == firstFile.index && !legacyFixedChunkLayout) {
+                        fileThreshold
+                    } else {
+                        chunkSize
+                    }
                     val chunks = planChunks(
                         fileSizeBytes = file.sizeBytes,
                         chunkSizeBytes = chunkSize,
-                        firstChunkBytes = if (file.index == firstFile.index) fileThreshold else chunkSize
+                        firstChunkBytes = firstChunk
                     )
                     file to chunks
+                }
+                if (legacyFixedChunkLayout) {
+                    CrashLogger.info(
+                        TAG,
+                        "Using legacy fixed-chunk layout for resumed task=${task.id} (uploaded=${uploadedBytesCommitted}B)"
+                    )
                 }
                 val fileChunkCounts = filePlans.associate { (file, chunks) -> file.index to chunks.size }
                 val completedFileIndices = mutableSetOf<Int>()

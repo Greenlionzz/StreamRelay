@@ -200,8 +200,11 @@ class LibTorrentEngine(
         infoHashHex: String,
         saveDir: File
     ): Boolean {
-        val resumeFile = resumeFileFor(infoHashHex)?.takeIf { it.exists() && it.length() > 0L }
-            ?: return false
+        val resumeFile = resumeFileFor(infoHashHex)
+        if (resumeFile == null || !resumeFile.exists() || resumeFile.length() == 0L) {
+            CrashLogger.info(TAG, "No fast-resume file for task=$taskId hash=$infoHashHex")
+            return false
+        }
         return runCatching {
             val bytes = resumeFile.readBytes()
             val ec = error_code()
@@ -229,7 +232,7 @@ class LibTorrentEngine(
     override suspend fun pause(taskId: String) = withContext(Dispatchers.IO) {
         runCatching {
             val handle = getValidHandle(taskId) ?: return@withContext
-            if (handle.needSaveResumeData()) {
+            if (handle.torrentFile()?.isValid == true) {
                 handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT)
             }
             handle.pause()
@@ -485,9 +488,10 @@ class LibTorrentEngine(
                     is AddTorrentAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
                         val task = handles[taskId] ?: return@handleByInfoHash
                         val info = handle.torrentFile()?.takeIf { it.isValid }
+                        val stateName = runCatching { handle.status().state().name }.getOrDefault("UNKNOWN")
                         CrashLogger.info(
                             TAG,
-                            "AddTorrentAlert task=$taskId hasMetadata=${info != null}"
+                            "AddTorrentAlert task=$taskId hasMetadata=${info != null} state=$stateName"
                         )
                         handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                         if (info != null) {

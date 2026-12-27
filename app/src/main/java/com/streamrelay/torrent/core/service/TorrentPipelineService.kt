@@ -18,11 +18,15 @@ import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
+import com.streamrelay.torrent.data.local.TorrentTaskDao
 import com.streamrelay.torrent.ui.ByteFormat
 import com.streamrelay.torrent.ui.MainActivity
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -31,12 +35,17 @@ import org.koin.android.ext.android.inject
 /**
  * Foreground `dataSync` service running [TorrentUploadCoordinator] with dual-progress notification
  * (Torrent Download %/speed + Telegram Upload %/speed), WakeLock + WifiLock for screen-off
- * stability, and Pause/Resume/Cancel actions.
+ * stability, and race-free Pause/Resume/Cancel actions.
  */
 class TorrentPipelineService : LifecycleService() {
 
     private val coordinator: TorrentUploadCoordinator by inject()
+    private val torrentTaskDao: TorrentTaskDao by inject()
+
+    // Dedicated scope so stopSelf() / onDestroy() never cancels an in-flight pause() or cancel().
+    private val controlScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val pendingControlOps = AtomicInteger(0)
     private var notificationJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -57,32 +66,57 @@ class TorrentPipelineService : LifecycleService() {
         when (intent?.action) {
             ACTION_START, ACTION_RESUME -> if (taskId != null) startTask(taskId)
 
-            ACTION_PAUSE -> if (taskId != null) {
-                val runningJob = activeJobs.remove(taskId)
-                if (runningJob == null) {
-                    CrashLogger.info(TAG, "Ignoring ACTION_PAUSE for inactive task=$taskId")
-                    stopIfIdle()
-                } else {
-                    CrashLogger.info(TAG, "ACTION_PAUSE task=$taskId")
-                    runningJob.cancel()
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        coordinator.pause(taskId)
-                        stopIfIdle()
-                    }
-                }
-            }
+            ACTION_PAUSE -> if (taskId != null) handlePause(taskId)
 
             ACTION_CANCEL -> if (taskId != null) {
                 val deleteFiles = intent.getBooleanExtra(EXTRA_DELETE_FILES, true)
-                CrashLogger.info(TAG, "ACTION_CANCEL task=$taskId deleteFiles=$deleteFiles")
-                activeJobs.remove(taskId)?.cancel()
-                lifecycleScope.launch(Dispatchers.IO) {
-                    coordinator.cancel(taskId, deleteFiles)
-                    stopIfIdle()
-                }
+                handleCancel(taskId, deleteFiles)
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun handlePause(taskId: String) {
+        pendingControlOps.incrementAndGet()
+        val runningJob = activeJobs.remove(taskId)
+        runningJob?.cancel()
+        CrashLogger.info(TAG, "ACTION_PAUSE task=$taskId hadActiveJob=${runningJob != null}")
+
+        controlScope.launch {
+            try {
+                // Even if activeJobs was already empty (stale UI state), ensure non-terminal tasks pause cleanly.
+                val stored = torrentTaskDao.byId(taskId)
+                val status = stored?.let { TorrentPipelineStatus.fromStored(it.status) }
+                if (runningJob != null || (status != null && !status.isTerminal && status != TorrentPipelineStatus.PAUSED)) {
+                    coordinator.pause(taskId)
+                    CrashLogger.info(TAG, "Paused task=$taskId")
+                } else {
+                    CrashLogger.info(TAG, "Task=$taskId already ${status?.name ?: "missing"}")
+                }
+            } catch (t: Throwable) {
+                CrashLogger.error(TAG, "Pause failed for task=$taskId", t)
+            } finally {
+                pendingControlOps.decrementAndGet()
+                stopIfIdle()
+            }
+        }
+    }
+
+    private fun handleCancel(taskId: String, deleteFiles: Boolean) {
+        pendingControlOps.incrementAndGet()
+        activeJobs.remove(taskId)?.cancel()
+        CrashLogger.info(TAG, "ACTION_CANCEL task=$taskId deleteFiles=$deleteFiles")
+
+        controlScope.launch {
+            try {
+                coordinator.cancel(taskId, deleteFiles)
+            } catch (t: Throwable) {
+                CrashLogger.error(TAG, "Cancel failed for task=$taskId", t)
+            } finally {
+                pendingControlOps.decrementAndGet()
+                stopIfIdle()
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -198,7 +232,7 @@ class TorrentPipelineService : LifecycleService() {
     }
 
     private fun stopIfIdle() {
-        if (activeJobs.isEmpty()) {
+        if (activeJobs.isEmpty() && pendingControlOps.get() == 0) {
             notificationJob?.cancel()
             notificationJob = null
             releaseLocks()
