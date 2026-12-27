@@ -459,8 +459,14 @@ private fun TorrentTaskCard(
                     )
                 }
                 LinearProgressIndicator(progress = { dlFraction }, modifier = Modifier.fillMaxWidth())
+                val contiguous = maxOf(task.contiguousBytes, live?.contiguousBytes ?: 0L)
+                val dlSubText = if (!status.isTerminal && contiguous < downloaded) {
+                    "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)} (contiguous: ${ByteFormat.bytes(contiguous)})"
+                } else {
+                    "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)}"
+                }
                 Text(
-                    text = "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)}",
+                    text = dlSubText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -483,8 +489,15 @@ private fun TorrentTaskCard(
                     color = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.fillMaxWidth()
                 )
+                val triggerText = if (uploaded == 0L && total > 0L && !status.isTerminal) {
+                    val byPct = (total * task.thresholdPercent.toLong()) / 100L
+                    val trigger = minOf(byPct, task.chunkSizeBytes).coerceAtLeast(1L)
+                    " · starts at ${ByteFormat.bytes(trigger)} contiguous"
+                } else {
+                    ""
+                }
                 Text(
-                    text = "${ByteFormat.bytes(uploaded)} / ${ByteFormat.bytes(total)}",
+                    text = "${ByteFormat.bytes(uploaded)} / ${ByteFormat.bytes(total)}$triggerText",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

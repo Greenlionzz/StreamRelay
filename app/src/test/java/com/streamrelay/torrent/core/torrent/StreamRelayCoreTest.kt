@@ -61,4 +61,21 @@ class StreamRelayCoreTest {
         assertEquals("0:0,0:2,1:0", ChunkRef.encodeSet(refs))
         assertEquals(refs, ChunkRef.decodeSet("0:0,0:2,1:0"))
     }
+
+    @Test
+    fun `planChunks starts with threshold size when smaller than chunk size`() {
+        val chunks = TorrentUploadCoordinator.planChunks(
+            fileSizeBytes = 120L,
+            chunkSizeBytes = 50L,
+            firstChunkBytes = 25L
+        )
+        assertEquals(
+            listOf(
+                TorrentUploadCoordinator.Companion.ChunkRange(0L, 25L),
+                TorrentUploadCoordinator.Companion.ChunkRange(25L, 50L),
+                TorrentUploadCoordinator.Companion.ChunkRange(75L, 45L)
+            ),
+            chunks
+        )
+    }
 }

@@ -468,6 +468,7 @@ class LibTorrentEngine(
                 val lastPiece = ((end - 1L) / pieceLength).toInt().coerceIn(0, pieceCount - 1)
                 for (piece in firstPiece..lastPiece) {
                     if (!pieces.getBit(piece)) {
+                        handle.piecePriority(piece, Priority.TOP_PRIORITY)
                         handle.setPieceDeadline(piece, deadlineMs)
                         deadlineMs += DEADLINE_STEP_MS
                         assigned++

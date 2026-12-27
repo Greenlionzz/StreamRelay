@@ -160,11 +160,20 @@ class TorrentUploadCoordinator(
                     thresholdPercent = task.thresholdPercent,
                     chunkSizeBytes = chunkSize
                 )
+                CrashLogger.info(
+                    TAG,
+                    "Buffering task=${task.id} file=${firstFile.name} size=${firstFile.sizeBytes}B " +
+                        "threshold=${thresholdBytes}B (${task.thresholdPercent}%) chunkSize=${chunkSize}B"
+                )
                 val bufferedState = torrentEngine.observeState(task.id).first { state ->
                     val contiguous = state.files.firstOrNull { it.index == firstFile.index }?.contiguousBytes ?: 0L
                     contiguous >= thresholdBytes || state.isCancelled || state.isPaused || state.errorMessage != null
                 }
                 checkEarlyExit(task.id, bufferedState)?.let { return@coroutineScope it }
+                CrashLogger.info(
+                    TAG,
+                    "Threshold reached task=${task.id} contiguous=${bufferedState.contiguousBytes}B -> starting uploads"
+                )
 
                 // Stream chunk-by-chunk with strict contiguous backpressure
                 setStatus(task.id, TorrentPipelineStatus.STREAMING, null)
@@ -172,13 +181,24 @@ class TorrentUploadCoordinator(
                 val totalSelectedBytes = selectedFiles.sumOf { it.sizeBytes }
 
                 for (file in selectedFiles) {
-                    val chunkCount = ceil(file.sizeBytes.toDouble() / chunkSize.toDouble()).toInt()
-                    for (chunkIndex in 0 until chunkCount) {
+                    val fileThreshold = computeThresholdBytes(
+                        fileSizeBytes = file.sizeBytes,
+                        thresholdPercent = task.thresholdPercent,
+                        chunkSizeBytes = chunkSize
+                    )
+                    val chunks = planChunks(
+                        fileSizeBytes = file.sizeBytes,
+                        chunkSizeBytes = chunkSize,
+                        firstChunkBytes = if (file.index == firstFile.index) fileThreshold else chunkSize
+                    )
+                    val chunkCount = chunks.size
+
+                    for ((chunkIndex, range) in chunks.withIndex()) {
                         val ref = ChunkRef(file.index, chunkIndex)
                         if (ref in completedChunks) continue
 
-                        val chunkOffset = chunkIndex.toLong() * chunkSize
-                        val thisChunkSize = minOf(chunkSize, file.sizeBytes - chunkOffset)
+                        val chunkOffset = range.offset
+                        val thisChunkSize = range.size
                         val requiredContiguous = chunkOffset + thisChunkSize
 
                         val readyState = torrentEngine.observeState(task.id).first { state ->
@@ -198,7 +218,7 @@ class TorrentUploadCoordinator(
                             sliceChunk(File(sourcePath), chunkOffset, thisChunkSize, chunkFile)
                             CrashLogger.info(
                                 TAG,
-                                "Uploading ${file.name} chunk ${chunkIndex + 1}/$chunkCount (${thisChunkSize}B) task=${task.id}"
+                                "Uploading ${file.name} chunk ${chunkIndex + 1}/$chunkCount (${thisChunkSize}B @ offset $chunkOffset) task=${task.id}"
                             )
                             val doc = uploadChunk(
                                 task = task,
@@ -406,6 +426,32 @@ class TorrentUploadCoordinator(
         private const val TAG = "TorrentUploadCoordinator"
         private const val CHUNK_DIR_NAME = ".sr-chunks"
         private const val COPY_BUFFER_BYTES = 256 * 1024
+
+        data class ChunkRange(val offset: Long, val size: Long)
+
+        /**
+         * Splits [fileSizeBytes] into sequential chunks where chunk 0 is [firstChunkBytes]
+         * (capped to [chunkSizeBytes] and [fileSizeBytes]) so upload begins immediately once the
+         * configured threshold is reached.
+         */
+        fun planChunks(
+            fileSizeBytes: Long,
+            chunkSizeBytes: Long,
+            firstChunkBytes: Long = chunkSizeBytes
+        ): List<ChunkRange> {
+            if (fileSizeBytes <= 0L || chunkSizeBytes <= 0L) return emptyList()
+            val result = mutableListOf<ChunkRange>()
+            var offset = 0L
+            val initial = firstChunkBytes.coerceIn(1L, minOf(chunkSizeBytes, fileSizeBytes))
+            result += ChunkRange(0L, initial)
+            offset += initial
+            while (offset < fileSizeBytes) {
+                val size = minOf(chunkSizeBytes, fileSizeBytes - offset)
+                result += ChunkRange(offset, size)
+                offset += size
+            }
+            return result
+        }
 
         fun computeThresholdBytes(
             fileSizeBytes: Long,
