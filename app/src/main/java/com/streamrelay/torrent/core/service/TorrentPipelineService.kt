@@ -7,7 +7,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
@@ -27,13 +29,16 @@ import org.koin.android.ext.android.inject
 
 /**
  * Foreground `dataSync` service running [TorrentUploadCoordinator] with dual-progress notification
- * (Torrent Download %/speed + Telegram Upload %/speed) and Pause/Resume/Cancel actions.
+ * (Torrent Download %/speed + Telegram Upload %/speed), WakeLock + WifiLock for screen-off
+ * stability, and Pause/Resume/Cancel actions.
  */
 class TorrentPipelineService : LifecycleService() {
 
     private val coordinator: TorrentUploadCoordinator by inject()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private var notificationJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private val notificationManager: NotificationManager by lazy {
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -70,7 +75,6 @@ class TorrentPipelineService : LifecycleService() {
                 }
             }
         }
-        // START_NOT_STICKY prevents Android from re-delivering stale cancel/start intents after kill.
         return START_NOT_STICKY
     }
 
@@ -78,6 +82,7 @@ class TorrentPipelineService : LifecycleService() {
         notificationJob?.cancel()
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
+        releaseLocks()
         notificationManager.cancel(NOTIFICATION_ID)
         super.onDestroy()
     }
@@ -87,6 +92,7 @@ class TorrentPipelineService : LifecycleService() {
             CrashLogger.info(TAG, "Ignoring duplicate startTask for active task=$taskId")
             return
         }
+        acquireLocks()
         startForegroundCompat(
             buildNotification(
                 PipelineProgress(
@@ -119,6 +125,55 @@ class TorrentPipelineService : LifecycleService() {
         activeJobs[taskId] = job
     }
 
+    private fun acquireLocks() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "StreamRelay::PipelineWakeLock"
+                ).apply { setReferenceCounted(false) }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(MAX_WAKELOCK_MS)
+                CrashLogger.info(TAG, "Acquired PARTIAL_WAKE_LOCK")
+            }
+
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "StreamRelay::PipelineWifiLock")
+                    .apply { setReferenceCounted(false) }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+                CrashLogger.info(TAG, "Acquired WifiLock")
+            }
+        } catch (t: Throwable) {
+            CrashLogger.error(TAG, "Failed to acquire wake/wifi locks", t)
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+                CrashLogger.info(TAG, "Released PARTIAL_WAKE_LOCK")
+            }
+        }
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+                CrashLogger.info(TAG, "Released WifiLock")
+            }
+        }
+    }
+
     private fun startNotificationUpdater() {
         if (notificationJob?.isActive == true) return
         notificationJob = lifecycleScope.launch {
@@ -139,6 +194,7 @@ class TorrentPipelineService : LifecycleService() {
         if (activeJobs.isEmpty()) {
             notificationJob?.cancel()
             notificationJob = null
+            releaseLocks()
             stopForeground(STOP_FOREGROUND_REMOVE)
             notificationManager.cancel(NOTIFICATION_ID)
             stopSelf()
@@ -226,7 +282,6 @@ class TorrentPipelineService : LifecycleService() {
             this.action = action
             putExtra(EXTRA_TASK_ID, taskId)
         }
-        // Include taskId hash so PendingIntent stays unique per task and updates cleanly.
         val code = requestCode + (taskId.hashCode() and 0x0FFF)
         return PendingIntent.getService(
             this,
@@ -249,6 +304,7 @@ class TorrentPipelineService : LifecycleService() {
 
     companion object {
         private const val TAG = "TorrentPipelineService"
+        private const val MAX_WAKELOCK_MS = 6L * 60L * 60L * 1000L
         const val CHANNEL_ID = "streamrelay_pipeline"
         const val NOTIFICATION_ID = 7001
         private const val DONE_NOTIFICATION_BASE_ID = 7100

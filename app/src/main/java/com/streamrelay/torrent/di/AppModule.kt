@@ -10,6 +10,7 @@ import com.streamrelay.torrent.core.torrent.TorrentEngine
 import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.StreamRelayDatabase
 import com.streamrelay.torrent.ui.MainViewModel
+import java.io.File
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
@@ -27,7 +28,8 @@ val appModule = module {
     single { AppPreferences(androidContext()) }
 
     single<TelegramClient> { TdLibTelegramClient(androidContext()) }
-    single<TorrentEngine> { LibTorrentEngine() }
+    single { LibTorrentEngine(stateDir = File(androidContext().filesDir, "libtorrent")) }
+    single<TorrentEngine> { get<LibTorrentEngine>() }
 
     single {
         val telegram = get<TelegramClient>()

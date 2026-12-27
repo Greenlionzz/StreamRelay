@@ -196,6 +196,10 @@ class TorrentUploadCoordinator(
 
                         try {
                             sliceChunk(File(sourcePath), chunkOffset, thisChunkSize, chunkFile)
+                            CrashLogger.info(
+                                TAG,
+                                "Uploading ${file.name} chunk ${chunkIndex + 1}/$chunkCount (${thisChunkSize}B) task=${task.id}"
+                            )
                             val doc = uploadChunk(
                                 task = task,
                                 infoHash = metadataState.infoHash,
@@ -216,6 +220,10 @@ class TorrentUploadCoordinator(
 
                             completedChunks += ref
                             uploadedBytes = (uploadedBytes + thisChunkSize).coerceAtMost(totalSelectedBytes)
+                            CrashLogger.info(
+                                TAG,
+                                "Uploaded ${file.name} chunk ${chunkIndex + 1}/$chunkCount totalUploaded=${uploadedBytes}B task=${task.id}"
+                            )
                             torrentTaskDao.updateUploadProgress(
                                 id = task.id,
                                 uploadedBytes = uploadedBytes,

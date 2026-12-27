@@ -36,11 +36,15 @@ import org.libtorrent4j.swig.settings_pack
  * Android [TorrentEngine] backed by libtorrent4j `SessionManager`.
  * All libtorrent4j types are strictly confined to this package.
  */
-class LibTorrentEngine : TorrentEngine {
+class LibTorrentEngine(
+    private val stateDir: File? = null
+) : TorrentEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
     private val snapshotLock = Any()
+    private val sessionStateFile: File?
+        get() = stateDir?.let { File(it.apply { mkdirs() }, "session.state") }
 
     @Volatile
     private var session: SessionManager? = null
@@ -54,6 +58,14 @@ class LibTorrentEngine : TorrentEngine {
         val saveDir: File,
         var selectedFileIndices: Set<Int>
     )
+
+    /** Pre-warms the libtorrent session and DHT routing table before the user adds a magnet link. */
+    fun warmUp() {
+        scope.launch {
+            runCatching { ensureSessionStarted() }
+                .onFailure { CrashLogger.error(TAG, "Session warmUp failed", it) }
+        }
+    }
 
     override suspend fun start(request: TorrentRequest) = withContext(Dispatchers.IO) {
         val stateFlow = states.getOrPut(request.taskId) {
@@ -187,27 +199,63 @@ class LibTorrentEngine : TorrentEngine {
     private fun ensureSessionStarted(): SessionManager = synchronized(sessionLock) {
         session?.takeIf { it.isRunning }?.let { return it }
 
+        val savedState = runCatching {
+            sessionStateFile?.takeIf { it.exists() && it.length() > 0L }?.readBytes()
+        }.getOrNull()
+
         val settings = SettingsPack().apply {
             setBoolean(settings_pack.bool_types.enable_dht.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), true)
+            setBoolean(settings_pack.bool_types.announce_to_all_trackers.swigValue(), true)
+            setBoolean(settings_pack.bool_types.announce_to_all_tiers.swigValue(), true)
+            setInteger(settings_pack.int_types.peer_connect_timeout.swigValue(), 10)
+            setInteger(settings_pack.int_types.active_downloads.swigValue(), 4)
+            setInteger(settings_pack.int_types.connections_limit.swigValue(), 200)
             setString(
                 settings_pack.string_types.dht_bootstrap_nodes.swigValue(),
                 DHT_BOOTSTRAP_NODES
             )
         }
+        val params = if (savedState != null) {
+            runCatching {
+                SessionParams(savedState).also { it.setSettings(settings) }
+            }.getOrElse {
+                CrashLogger.error(TAG, "Ignoring corrupt session.state", it)
+                SessionParams(settings)
+            }
+        } else {
+            SessionParams(settings)
+        }
+
         val mgr = SessionManager()
         mgr.addListener(alertListener)
-        mgr.start(SessionParams(settings))
+        mgr.start(params)
         session = mgr
-        CrashLogger.info(TAG, "libtorrent4j SessionManager started")
+        CrashLogger.info(
+            TAG,
+            "libtorrent4j SessionManager started (restoredState=${savedState != null})"
+        )
         startProgressPoller(mgr)
         mgr
     }
 
+    private fun persistSessionState(mgr: SessionManager) {
+        val file = sessionStateFile ?: return
+        runCatching {
+            val bytes = mgr.saveState()
+            if (bytes != null && bytes.isNotEmpty()) {
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeBytes(bytes)
+                tmp.renameTo(file)
+            }
+        }.onFailure { CrashLogger.error(TAG, "Failed to persist session.state", it) }
+    }
+
     private fun startProgressPoller(mgr: SessionManager) {
         scope.launch {
+            var tick = 0
             while (isActive && mgr.isRunning) {
                 for ((taskId, task) in handles) {
                     try {
@@ -218,6 +266,10 @@ class LibTorrentEngine : TorrentEngine {
                     } catch (t: Throwable) {
                         CrashLogger.error(TAG, "Poller error for task=$taskId", t)
                     }
+                }
+                tick++
+                if (tick % STATE_SAVE_INTERVAL_TICKS == 0) {
+                    persistSessionState(mgr)
                 }
                 delay(POLL_INTERVAL_MS)
             }
@@ -239,6 +291,10 @@ class LibTorrentEngine : TorrentEngine {
                     is AddTorrentAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
                         CrashLogger.info(TAG, "AddTorrentAlert task=$taskId")
                         handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        runCatching {
+                            handle.forceReannounce()
+                            handle.forceDHTAnnounce()
+                        }
                         publishSnapshot(taskId, handle)
                     }
 
@@ -257,6 +313,7 @@ class LibTorrentEngine : TorrentEngine {
                         handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                         applyStrictSequentialPriorities(handle, task.selectedFileIndices)
                         publishSnapshot(taskId, handle)
+                        session?.takeIf { it.isRunning }?.let(::persistSessionState)
                     }
 
                     is PieceFinishedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
@@ -470,6 +527,7 @@ class LibTorrentEngine : TorrentEngine {
     private companion object {
         const val TAG = "LibTorrentEngine"
         const val POLL_INTERVAL_MS = 1_000L
+        const val STATE_SAVE_INTERVAL_TICKS = 30
         const val DEADLINE_STEP_MS = 250
         const val SEQUENTIAL_WINDOW_PIECES = 16
         const val DHT_BOOTSTRAP_NODES =
