@@ -1,0 +1,246 @@
+package com.streamrelay.torrent.core.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import com.streamrelay.torrent.core.pipeline.PipelineProgress
+import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
+import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
+import com.streamrelay.torrent.ui.ByteFormat
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.koin.android.ext.android.inject
+
+/**
+ * Foreground `dataSync` service running [TorrentUploadCoordinator] with dual-progress notification
+ * (Torrent Download %/speed + Telegram Upload %/speed) and Pause/Resume/Cancel actions.
+ */
+class TorrentPipelineService : LifecycleService() {
+
+    private val coordinator: TorrentUploadCoordinator by inject()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private var notificationJob: Job? = null
+
+    private val notificationManager: NotificationManager by lazy {
+        getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        val taskId = intent?.getStringExtra(EXTRA_TASK_ID)
+
+        when (intent?.action) {
+            ACTION_START, ACTION_RESUME -> if (taskId != null) startTask(taskId)
+            ACTION_PAUSE -> if (taskId != null) {
+                lifecycleScope.launch { coordinator.pause(taskId) }
+            }
+
+            ACTION_CANCEL -> if (taskId != null) {
+                val deleteFiles = intent.getBooleanExtra(EXTRA_DELETE_FILES, false)
+                activeJobs.remove(taskId)?.cancel()
+                lifecycleScope.launch {
+                    coordinator.cancel(taskId, deleteFiles)
+                    stopIfIdle()
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        notificationJob?.cancel()
+        activeJobs.values.forEach { it.cancel() }
+        activeJobs.clear()
+        super.onDestroy()
+    }
+
+    private fun startTask(taskId: String) {
+        if (activeJobs[taskId]?.isActive == true) return
+        startForegroundCompat(
+            buildNotification(
+                PipelineProgress(
+                    taskId = taskId,
+                    status = TorrentPipelineStatus.FETCHING_METADATA,
+                    name = "StreamRelay"
+                )
+            )
+        )
+        startNotificationUpdater()
+
+        val job = lifecycleScope.launch {
+            try {
+                coordinator.run(taskId)
+            } finally {
+                activeJobs.remove(taskId)
+                stopIfIdle()
+            }
+        }
+        activeJobs[taskId] = job
+    }
+
+    private fun startNotificationUpdater() {
+        if (notificationJob?.isActive == true) return
+        notificationJob = lifecycleScope.launch {
+            while (isActive) {
+                val snapshot = coordinator.progress.value
+                val current = snapshot.values.firstOrNull { !it.status.isTerminal }
+                    ?: snapshot.values.firstOrNull()
+                if (current != null) {
+                    notificationManager.notify(NOTIFICATION_ID, buildNotification(current))
+                }
+                delay(1_000L)
+            }
+        }
+    }
+
+    private fun stopIfIdle() {
+        if (activeJobs.isEmpty()) {
+            notificationJob?.cancel()
+            stopForeground(STOP_FOREGROUND_DETACH)
+            stopSelf()
+        }
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(progress: PipelineProgress): Notification {
+        val title = progress.name.ifBlank { "StreamRelay" }
+        val dlSpeed = if (progress.downloadSpeedBytesPerSec > 0) {
+            " (${ByteFormat.speed(progress.downloadSpeedBytesPerSec)})"
+        } else {
+            ""
+        }
+        val ulSpeed = if (progress.uploadSpeedBytesPerSec > 0) {
+            " (${ByteFormat.speed(progress.uploadSpeedBytesPerSec)})"
+        } else {
+            ""
+        }
+        val statusLabel = if (progress.status == TorrentPipelineStatus.BUFFERING) {
+            "Buffering to ${progress.thresholdPercent}%"
+        } else {
+            progress.status.label
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle(title)
+            .setContentText("DL ${progress.downloadPercent}%$dlSpeed · UL ${progress.uploadPercent}%$ulSpeed")
+            .setSubText(statusLabel)
+            .setOngoing(!progress.status.isTerminal)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setProgress(100, progress.uploadPercent, progress.status == TorrentPipelineStatus.FETCHING_METADATA)
+
+        if (!progress.status.isTerminal) {
+            if (progress.status == TorrentPipelineStatus.PAUSED) {
+                builder.addAction(0, "Resume", pendingIntent(ACTION_RESUME, progress.taskId, REQ_PAUSE_RESUME))
+            } else {
+                builder.addAction(0, "Pause", pendingIntent(ACTION_PAUSE, progress.taskId, REQ_PAUSE_RESUME))
+            }
+            builder.addAction(0, "Cancel", pendingIntent(ACTION_CANCEL, progress.taskId, REQ_CANCEL))
+        }
+        return builder.build()
+    }
+
+    private fun pendingIntent(action: String, taskId: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, TorrentPipelineService::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_TASK_ID, taskId)
+        }
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun ensureChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Torrent Streaming",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Live download and Telegram upload progress"
+        }
+        notificationManager.createNotificationChannel(channel)
+    }
+
+    companion object {
+        const val CHANNEL_ID = "streamrelay_pipeline"
+        const val NOTIFICATION_ID = 7001
+        const val ACTION_START = "com.streamrelay.torrent.START"
+        const val ACTION_PAUSE = "com.streamrelay.torrent.PAUSE"
+        const val ACTION_RESUME = "com.streamrelay.torrent.RESUME"
+        const val ACTION_CANCEL = "com.streamrelay.torrent.CANCEL"
+        const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_DELETE_FILES = "delete_files"
+        private const val REQ_PAUSE_RESUME = 7002
+        private const val REQ_CANCEL = 7003
+
+        fun start(context: Context, taskId: String) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, TorrentPipelineService::class.java).apply {
+                    action = ACTION_START
+                    putExtra(EXTRA_TASK_ID, taskId)
+                }
+            )
+        }
+
+        fun pause(context: Context, taskId: String) {
+            context.startService(
+                Intent(context, TorrentPipelineService::class.java).apply {
+                    action = ACTION_PAUSE
+                    putExtra(EXTRA_TASK_ID, taskId)
+                }
+            )
+        }
+
+        fun resume(context: Context, taskId: String) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, TorrentPipelineService::class.java).apply {
+                    action = ACTION_RESUME
+                    putExtra(EXTRA_TASK_ID, taskId)
+                }
+            )
+        }
+
+        fun cancel(context: Context, taskId: String, deleteFiles: Boolean = false) {
+            context.startService(
+                Intent(context, TorrentPipelineService::class.java).apply {
+                    action = ACTION_CANCEL
+                    putExtra(EXTRA_TASK_ID, taskId)
+                    putExtra(EXTRA_DELETE_FILES, deleteFiles)
+                }
+            )
+        }
+    }
+}

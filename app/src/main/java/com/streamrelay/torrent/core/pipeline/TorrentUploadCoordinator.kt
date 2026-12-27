@@ -1,0 +1,412 @@
+package com.streamrelay.torrent.core.pipeline
+
+import android.util.Log
+import com.streamrelay.torrent.core.telegram.RemoteDocument
+import com.streamrelay.torrent.core.telegram.TelegramClient
+import com.streamrelay.torrent.core.telegram.TelegramLimits
+import com.streamrelay.torrent.core.telegram.TelegramUploadEvent
+import com.streamrelay.torrent.core.torrent.ChunkRef
+import com.streamrelay.torrent.core.torrent.TorrentEngine
+import com.streamrelay.torrent.core.torrent.TorrentFileInfo
+import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
+import com.streamrelay.torrent.core.torrent.TorrentRequest
+import com.streamrelay.torrent.core.torrent.TorrentState
+import com.streamrelay.torrent.data.local.TorrentTaskDao
+import com.streamrelay.torrent.data.local.TorrentTaskEntity
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.URLConnection
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.ceil
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** Live dual-progress snapshot exposed to UI and foreground notification. */
+data class PipelineProgress(
+    val taskId: String,
+    val status: TorrentPipelineStatus,
+    val name: String = "",
+    val totalSizeBytes: Long = 0L,
+    val downloadedBytes: Long = 0L,
+    val contiguousBytes: Long = 0L,
+    val uploadedBytes: Long = 0L,
+    val downloadSpeedBytesPerSec: Long = 0L,
+    val uploadSpeedBytesPerSec: Long = 0L,
+    val peers: Int = 0,
+    val thresholdPercent: Int = TorrentTaskEntity.DEFAULT_THRESHOLD_PERCENT,
+    val errorMessage: String? = null
+) {
+    val downloadPercent: Int
+        get() = if (totalSizeBytes > 0L) ((downloadedBytes * 100L) / totalSizeBytes).toInt().coerceIn(0, 100) else 0
+
+    val uploadPercent: Int
+        get() = if (totalSizeBytes > 0L) ((uploadedBytes * 100L) / totalSizeBytes).toInt().coerceIn(0, 100) else 0
+}
+
+/**
+ * Coordinates sequential torrent downloading with streaming fixed-size chunk uploads to Telegram.
+ */
+class TorrentUploadCoordinator(
+    private val torrentEngine: TorrentEngine,
+    private val telegramClient: TelegramClient,
+    private val torrentTaskDao: TorrentTaskDao,
+    private val limitsProvider: suspend () -> TelegramLimits = { TelegramLimits.REGULAR },
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    private val progressMap = MutableStateFlow<Map<String, PipelineProgress>>(emptyMap())
+    val progress: StateFlow<Map<String, PipelineProgress>> = progressMap.asStateFlow()
+
+    suspend fun run(taskId: String): TorrentPipelineStatus {
+        val task = torrentTaskDao.byId(taskId)
+            ?: return TorrentPipelineStatus.FAILED.also {
+                updateProgress(taskId) {
+                    it.copy(status = TorrentPipelineStatus.FAILED, errorMessage = "Task not found")
+                }
+            }
+
+        val limits = runCatching { limitsProvider() }.getOrDefault(TelegramLimits.REGULAR)
+        val chunkSize = task.chunkSizeBytes.coerceIn(1L, limits.maxFileBytes)
+        val selectedIndices = parseSelectedIndices(task.selectedFileIndices)
+        val completedChunks = ChunkRef.decodeSet(task.uploadedChunkIndices).toMutableSet()
+        var uploadedBytes = task.uploadedBytes
+
+        setStatus(task.id, TorrentPipelineStatus.FETCHING_METADATA, null)
+        updateProgress(task.id) {
+            it.copy(
+                name = task.name,
+                status = TorrentPipelineStatus.FETCHING_METADATA,
+                totalSizeBytes = task.totalSizeBytes,
+                downloadedBytes = task.downloadedBytes,
+                contiguousBytes = task.contiguousBytes,
+                uploadedBytes = uploadedBytes,
+                thresholdPercent = task.thresholdPercent
+            )
+        }
+
+        return coroutineScope {
+            val monitorJob = launch {
+                torrentEngine.observeState(task.id).collect { state ->
+                    if (state.totalSizeBytes > 0L || state.hasMetadata) {
+                        torrentTaskDao.updateDownloadProgress(
+                            id = task.id,
+                            downloadedBytes = state.downloadedBytes,
+                            contiguousBytes = state.contiguousBytes,
+                            totalSizeBytes = state.totalSizeBytes,
+                            updatedAt = clock()
+                        )
+                    }
+                    updateProgress(task.id) { prev ->
+                        prev.copy(
+                            name = state.name.ifBlank { prev.name },
+                            totalSizeBytes = state.totalSizeBytes,
+                            downloadedBytes = state.downloadedBytes,
+                            contiguousBytes = state.contiguousBytes,
+                            downloadSpeedBytesPerSec = state.downloadSpeedBytesPerSec,
+                            peers = state.peers
+                        )
+                    }
+                }
+            }
+
+            try {
+                torrentEngine.start(
+                    TorrentRequest(
+                        taskId = task.id,
+                        sourceUri = task.sourceUri,
+                        isTorrentFile = task.isTorrentFile,
+                        saveDir = task.saveDir,
+                        selectedFileIndices = selectedIndices
+                    )
+                )
+
+                val metadataState = torrentEngine.observeState(task.id).first {
+                    it.hasMetadata || it.isCancelled || it.isPaused || it.errorMessage != null
+                }
+                checkEarlyExit(task.id, metadataState)?.let { return@coroutineScope it }
+
+                val effectiveSelection = if (selectedIndices.isEmpty()) {
+                    metadataState.files.map { it.index }.toSet()
+                } else {
+                    selectedIndices
+                }
+                val selectedFiles = metadataState.files
+                    .filter { it.index in effectiveSelection && it.sizeBytes > 0L }
+                    .sortedBy { it.index }
+
+                torrentTaskDao.updateMetadata(
+                    id = task.id,
+                    infoHash = metadataState.infoHash.orEmpty(),
+                    name = metadataState.name.ifBlank { task.name },
+                    totalSizeBytes = selectedFiles.sumOf { it.sizeBytes },
+                    selectedFileIndices = effectiveSelection.sorted().joinToString(","),
+                    updatedAt = clock()
+                )
+
+                if (selectedFiles.isEmpty()) {
+                    return@coroutineScope completeTask(task)
+                }
+
+                // Wait for threshold = min(thresholdPercent * fileSize, chunkSize)
+                setStatus(task.id, TorrentPipelineStatus.BUFFERING, null)
+                val firstFile = selectedFiles.first()
+                val thresholdBytes = computeThresholdBytes(
+                    fileSizeBytes = firstFile.sizeBytes,
+                    thresholdPercent = task.thresholdPercent,
+                    chunkSizeBytes = chunkSize
+                )
+                val bufferedState = torrentEngine.observeState(task.id).first { state ->
+                    val contiguous = state.files.firstOrNull { it.index == firstFile.index }?.contiguousBytes ?: 0L
+                    contiguous >= thresholdBytes || state.isCancelled || state.isPaused || state.errorMessage != null
+                }
+                checkEarlyExit(task.id, bufferedState)?.let { return@coroutineScope it }
+
+                // Stream chunk-by-chunk with strict contiguous backpressure
+                setStatus(task.id, TorrentPipelineStatus.STREAMING, null)
+                val chunkDir = File(task.saveDir, "$CHUNK_DIR_NAME/${task.id}").apply { mkdirs() }
+                val totalSelectedBytes = selectedFiles.sumOf { it.sizeBytes }
+
+                for (file in selectedFiles) {
+                    val chunkCount = ceil(file.sizeBytes.toDouble() / chunkSize.toDouble()).toInt()
+                    for (chunkIndex in 0 until chunkCount) {
+                        val ref = ChunkRef(file.index, chunkIndex)
+                        if (ref in completedChunks) continue
+
+                        val chunkOffset = chunkIndex.toLong() * chunkSize
+                        val thisChunkSize = minOf(chunkSize, file.sizeBytes - chunkOffset)
+                        val requiredContiguous = chunkOffset + thisChunkSize
+
+                        val readyState = torrentEngine.observeState(task.id).first { state ->
+                            val contiguous = state.files.firstOrNull { it.index == file.index }?.contiguousBytes ?: 0L
+                            contiguous >= requiredContiguous ||
+                                state.isCancelled ||
+                                state.isPaused ||
+                                state.errorMessage != null
+                        }
+                        checkEarlyExit(task.id, readyState)?.let { return@coroutineScope it }
+
+                        val sourcePath = torrentEngine.resolveFilePath(task.id, file.index)
+                            ?: error("Cannot resolve local path for file ${file.index}")
+                        val chunkFile = File(chunkDir, "f${file.index}_c${chunkIndex}.part")
+
+                        try {
+                            sliceChunk(File(sourcePath), chunkOffset, thisChunkSize, chunkFile)
+                            val doc = uploadChunk(
+                                task = task,
+                                infoHash = metadataState.infoHash,
+                                file = file,
+                                chunkFile = chunkFile,
+                                chunkIndex = chunkIndex,
+                                chunkCount = chunkCount,
+                                chunkOffset = chunkOffset,
+                                chunkSize = thisChunkSize,
+                                baseUploadedBytes = uploadedBytes
+                            ) ?: error("Upload failed for ${file.name} chunk ${chunkIndex + 1}/$chunkCount")
+
+                            // Lightweight size verification against Telegram server document
+                            val remote = telegramClient.getDocument(task.targetChatId, doc.messageId)
+                            if (remote != null && remote.sizeBytes != chunkFile.length()) {
+                                error("Uploaded size mismatch: ${remote.sizeBytes} != ${chunkFile.length()}")
+                            }
+
+                            completedChunks += ref
+                            uploadedBytes = (uploadedBytes + thisChunkSize).coerceAtMost(totalSelectedBytes)
+                            torrentTaskDao.updateUploadProgress(
+                                id = task.id,
+                                uploadedBytes = uploadedBytes,
+                                uploadedChunkIndices = ChunkRef.encodeSet(completedChunks),
+                                updatedAt = clock()
+                            )
+                            updateProgress(task.id) {
+                                it.copy(uploadedBytes = uploadedBytes, uploadSpeedBytesPerSec = 0L)
+                            }
+                        } finally {
+                            if (task.deleteChunksAfterUpload) {
+                                chunkFile.delete()
+                            }
+                        }
+                    }
+                }
+
+                setStatus(task.id, TorrentPipelineStatus.FINALIZING, null)
+                if (task.deleteChunksAfterUpload) {
+                    chunkDir.deleteRecursively()
+                }
+                completeTask(task)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Pipeline failed for ${task.id}", e)
+                setStatus(task.id, TorrentPipelineStatus.FAILED, e.message ?: "Streaming upload failed")
+                TorrentPipelineStatus.FAILED
+            } finally {
+                monitorJob.cancel()
+            }
+        }
+    }
+
+    suspend fun pause(taskId: String) {
+        torrentEngine.pause(taskId)
+        setStatus(taskId, TorrentPipelineStatus.PAUSED, null)
+    }
+
+    suspend fun cancel(taskId: String, deleteFiles: Boolean = false) {
+        torrentEngine.cancel(taskId, deleteFiles)
+        setStatus(taskId, TorrentPipelineStatus.CANCELLED, null)
+    }
+
+    private suspend fun checkEarlyExit(taskId: String, state: TorrentState): TorrentPipelineStatus? =
+        when {
+            state.isCancelled -> {
+                setStatus(taskId, TorrentPipelineStatus.CANCELLED, null)
+                TorrentPipelineStatus.CANCELLED
+            }
+
+            state.isPaused -> {
+                setStatus(taskId, TorrentPipelineStatus.PAUSED, null)
+                TorrentPipelineStatus.PAUSED
+            }
+
+            state.errorMessage != null -> {
+                setStatus(taskId, TorrentPipelineStatus.FAILED, state.errorMessage)
+                TorrentPipelineStatus.FAILED
+            }
+
+            else -> null
+        }
+
+    private suspend fun completeTask(task: TorrentTaskEntity): TorrentPipelineStatus {
+        torrentTaskDao.markCompleted(task.id, clock())
+        updateProgress(task.id) {
+            it.copy(
+                status = TorrentPipelineStatus.COMPLETED,
+                uploadSpeedBytesPerSec = 0L,
+                downloadSpeedBytesPerSec = 0L,
+                errorMessage = null
+            )
+        }
+        return TorrentPipelineStatus.COMPLETED
+    }
+
+    private suspend fun uploadChunk(
+        task: TorrentTaskEntity,
+        infoHash: String?,
+        file: TorrentFileInfo,
+        chunkFile: File,
+        chunkIndex: Int,
+        chunkCount: Int,
+        chunkOffset: Long,
+        chunkSize: Long,
+        baseUploadedBytes: Long
+    ): RemoteDocument? {
+        val mimeType = URLConnection.guessContentTypeFromName(file.name) ?: "application/octet-stream"
+        val manifest = ChunkManifest(
+            taskId = task.id,
+            fileIndex = file.index,
+            fileName = file.name,
+            fileSizeBytes = file.sizeBytes,
+            chunkCount = chunkCount,
+            chunkIndex = chunkIndex,
+            chunkOffset = chunkOffset,
+            chunkSize = chunkSize,
+            infoHash = infoHash
+        )
+        val caption = ChunkManifestCodec.encode(manifest)
+        val partName = if (chunkCount > 1) {
+            "${file.name}.part${(chunkIndex + 1).toString().padStart(3, '0')}"
+        } else {
+            file.name
+        }
+
+        val startedAt = clock()
+        var completed: RemoteDocument? = null
+        telegramClient.uploadDocument(
+            chatId = task.targetChatId,
+            localPath = chunkFile.absolutePath,
+            fileName = partName,
+            mimeType = mimeType,
+            caption = caption
+        ).collect { event ->
+            when (event) {
+                is TelegramUploadEvent.Started -> Unit
+                is TelegramUploadEvent.Progress -> {
+                    val elapsedMs = (clock() - startedAt).coerceAtLeast(1L)
+                    val speed = (event.transferredBytes * 1000L) / elapsedMs
+                    updateProgress(task.id) {
+                        it.copy(
+                            uploadedBytes = baseUploadedBytes + event.transferredBytes,
+                            uploadSpeedBytesPerSec = speed
+                        )
+                    }
+                }
+
+                is TelegramUploadEvent.Completed -> completed = event.document
+            }
+        }
+        return completed
+    }
+
+    private fun sliceChunk(source: File, offset: Long, length: Long, target: File) {
+        target.parentFile?.mkdirs()
+        RandomAccessFile(source, "r").use { input ->
+            input.seek(offset)
+            target.outputStream().buffered().use { output ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                var remaining = length
+                while (remaining > 0L) {
+                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                    val read = input.read(buffer, 0, toRead)
+                    if (read == -1) error("Unexpected EOF while slicing ${source.name} at $offset")
+                    output.write(buffer, 0, read)
+                    remaining -= read
+                }
+            }
+        }
+    }
+
+    private suspend fun setStatus(taskId: String, status: TorrentPipelineStatus, error: String?) {
+        torrentTaskDao.updateStatus(taskId, status.name, error, clock())
+        updateProgress(taskId) { it.copy(status = status, errorMessage = error) }
+    }
+
+    private fun updateProgress(
+        taskId: String,
+        transform: (PipelineProgress) -> PipelineProgress
+    ) {
+        progressMap.update { current ->
+            val prev = current[taskId] ?: PipelineProgress(
+                taskId = taskId,
+                status = TorrentPipelineStatus.FETCHING_METADATA
+            )
+            current + (taskId to transform(prev))
+        }
+    }
+
+    private fun parseSelectedIndices(raw: String): Set<Int> =
+        if (raw.isBlank()) {
+            emptySet()
+        } else {
+            raw.split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
+        }
+
+    companion object {
+        private const val TAG = "TorrentUploadCoordinator"
+        private const val CHUNK_DIR_NAME = ".sr-chunks"
+        private const val COPY_BUFFER_BYTES = 256 * 1024
+
+        fun computeThresholdBytes(
+            fileSizeBytes: Long,
+            thresholdPercent: Int,
+            chunkSizeBytes: Long
+        ): Long {
+            if (fileSizeBytes <= 0L) return 0L
+            val pct = thresholdPercent.coerceIn(1, 100)
+            val byPercent = (fileSizeBytes * pct.toLong()) / 100L
+            return minOf(byPercent, chunkSizeBytes).coerceAtLeast(1L).coerceAtMost(fileSizeBytes)
+        }
+    }
+}

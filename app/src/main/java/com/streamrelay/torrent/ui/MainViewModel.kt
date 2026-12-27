@@ -1,0 +1,247 @@
+package com.streamrelay.torrent.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.streamrelay.torrent.core.pipeline.PipelineProgress
+import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
+import com.streamrelay.torrent.core.service.TorrentPipelineService
+import com.streamrelay.torrent.core.telegram.TelegramAuthState
+import com.streamrelay.torrent.core.telegram.TelegramClient
+import com.streamrelay.torrent.core.telegram.TelegramCredentials
+import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
+import com.streamrelay.torrent.data.local.AppPreferences
+import com.streamrelay.torrent.data.local.ChannelDao
+import com.streamrelay.torrent.data.local.ChannelEntity
+import com.streamrelay.torrent.data.local.TorrentTaskDao
+import com.streamrelay.torrent.data.local.TorrentTaskEntity
+import com.streamrelay.torrent.data.local.UserPrefs
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class MainUiState(
+    val authState: TelegramAuthState = TelegramAuthState.Uninitialized,
+    val prefs: UserPrefs = UserPrefs(),
+    val tasks: List<TorrentTaskEntity> = emptyList(),
+    val liveProgress: Map<String, PipelineProgress> = emptyMap(),
+    val channels: List<ChannelEntity> = emptyList(),
+    val errorBanner: String? = null,
+    val refreshingChannels: Boolean = false,
+    val pendingSourceUri: String? = null,
+    val pendingIsTorrentFile: Boolean = false
+)
+
+class MainViewModel(
+    private val app: Application,
+    private val telegramClient: TelegramClient,
+    private val coordinator: TorrentUploadCoordinator,
+    private val torrentTaskDao: TorrentTaskDao,
+    private val channelDao: ChannelDao,
+    private val appPreferences: AppPreferences
+) : AndroidViewModel(app) {
+
+    private val transientError = MutableStateFlow<String?>(null)
+    private val refreshing = MutableStateFlow(false)
+    private val pendingIntentSource = MutableStateFlow<Pair<String, Boolean>?>(null)
+
+    private val baseState = combine(
+        telegramClient.authState,
+        appPreferences.prefs,
+        torrentTaskDao.observeAll(),
+        coordinator.progress,
+        channelDao.observeAll()
+    ) { auth, prefs, tasks, live, channels ->
+        MainUiState(
+            authState = auth,
+            prefs = prefs,
+            tasks = tasks,
+            liveProgress = live,
+            channels = channels
+        )
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(
+        baseState,
+        transientError,
+        refreshing,
+        pendingIntentSource
+    ) { base, err, isRefreshing, pending ->
+        base.copy(
+            errorBanner = err,
+            refreshingChannels = isRefreshing,
+            pendingSourceUri = pending?.first,
+            pendingIsTorrentFile = pending?.second ?: false
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
+
+    init {
+        viewModelScope.launch {
+            val saved = appPreferences.prefs.first()
+            if (saved.hasCredentials) {
+                runCatching {
+                    telegramClient.start(TelegramCredentials(saved.apiId, saved.apiHash))
+                }.onFailure { transientError.value = it.message }
+            }
+        }
+        viewModelScope.launch {
+            telegramClient.authState.collect { state ->
+                if (state is TelegramAuthState.Ready) {
+                    refreshChannels()
+                }
+            }
+        }
+    }
+
+    fun clearError() {
+        transientError.value = null
+    }
+
+    fun onIncomingMagnet(magnetUri: String) {
+        pendingIntentSource.value = magnetUri to false
+    }
+
+    fun onIncomingTorrentUri(uri: Uri) {
+        viewModelScope.launch {
+            val path = copyContentUriToCache(uri)
+            if (path != null) {
+                pendingIntentSource.value = path to true
+            } else {
+                transientError.value = "Could not read selected .torrent file"
+            }
+        }
+    }
+
+    fun consumePendingSource() {
+        pendingIntentSource.value = null
+    }
+
+    fun saveAndStartTelegram(apiIdRaw: String, apiHash: String) {
+        val apiId = apiIdRaw.trim().toIntOrNull()
+        if (apiId == null || apiId <= 0 || apiHash.isBlank()) {
+            transientError.value = "Enter a valid Telegram API ID and API Hash"
+            return
+        }
+        viewModelScope.launch {
+            appPreferences.saveCredentials(apiId, apiHash)
+            runCatching {
+                telegramClient.start(TelegramCredentials(apiId, apiHash.trim()))
+            }.onFailure { transientError.value = it.message }
+        }
+    }
+
+    fun submitPhone(phone: String) = launchSafe {
+        telegramClient.submitPhoneNumber(phone)
+    }
+
+    fun submitCode(code: String) = launchSafe {
+        telegramClient.submitCode(code)
+    }
+
+    fun submitPassword(password: String) = launchSafe {
+        telegramClient.submitPassword(password)
+    }
+
+    fun logout() = launchSafe {
+        telegramClient.logout()
+    }
+
+    fun refreshChannels() {
+        viewModelScope.launch {
+            refreshing.value = true
+            runCatching {
+                val list = telegramClient.listPrivateChannels()
+                val now = System.currentTimeMillis()
+                channelDao.clear()
+                channelDao.upsertAll(list.map { ChannelEntity(it.chatId, it.title, now) })
+            }.onFailure {
+                transientError.value = it.message ?: "Failed to load channels"
+            }
+            refreshing.value = false
+        }
+    }
+
+    fun createPrivateChannel(title: String) = launchSafe {
+        val created = telegramClient.createPrivateChannel(title)
+        channelDao.upsertAll(listOf(ChannelEntity(created.chatId, created.title, System.currentTimeMillis())))
+        appPreferences.saveDefaultChat(created.chatId)
+    }
+
+    fun addTorrent(
+        sourceUri: String,
+        isTorrentFile: Boolean,
+        targetChatId: Long,
+        thresholdPercent: Int,
+        chunkSizeMb: Int,
+        deleteChunksAfterUpload: Boolean
+    ) = viewModelScope.launch {
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val saveDir = File(app.cacheDir, "torrents/$id").apply { mkdirs() }
+        val displayName = if (isTorrentFile) {
+            File(sourceUri).name.ifBlank { "Torrent" }
+        } else {
+            Regex("dn=([^&]+)").find(sourceUri)?.groupValues?.getOrNull(1)
+                ?.replace('+', ' ')
+                ?: "Magnet Torrent"
+        }
+
+        appPreferences.saveDefaultChat(targetChatId)
+        appPreferences.saveDefaults(thresholdPercent, chunkSizeMb, deleteChunksAfterUpload)
+
+        val task = TorrentTaskEntity(
+            id = id,
+            sourceUri = sourceUri.trim(),
+            isTorrentFile = isTorrentFile,
+            name = displayName,
+            targetChatId = targetChatId,
+            saveDir = saveDir.absolutePath,
+            thresholdPercent = thresholdPercent.coerceIn(1, 50),
+            chunkSizeBytes = chunkSizeMb.toLong().coerceAtLeast(1L) * 1024L * 1024L,
+            deleteChunksAfterUpload = deleteChunksAfterUpload,
+            status = TorrentPipelineStatus.FETCHING_METADATA.name,
+            createdAt = now,
+            updatedAt = now
+        )
+        torrentTaskDao.upsert(task)
+        TorrentPipelineService.start(app, id)
+    }
+
+    fun pauseTorrent(id: String) = TorrentPipelineService.pause(app, id)
+
+    fun resumeTorrent(id: String) = TorrentPipelineService.resume(app, id)
+
+    fun cancelTorrent(id: String) = TorrentPipelineService.cancel(app, id, deleteFiles = false)
+
+    fun deleteTask(id: String) = viewModelScope.launch {
+        torrentTaskDao.deleteById(id)
+    }
+
+    suspend fun copyTorrentToCache(uri: Uri): String? = copyContentUriToCache(uri)
+
+    private suspend fun copyContentUriToCache(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(app.cacheDir, "imported_torrents").apply { mkdirs() }
+            val outFile = File(dir, "${UUID.randomUUID()}.torrent")
+            app.contentResolver.openInputStream(uri)?.use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: return@withContext null
+            outFile.absolutePath
+        }.getOrNull()
+    }
+
+    private fun launchSafe(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            runCatching { block() }.onFailure { transientError.value = it.message ?: "Action failed" }
+        }
+    }
+}
