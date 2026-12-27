@@ -61,10 +61,15 @@ class SourceParserTest {
     }
 
     @Test
-    fun `extto parses search results with inline magnet links`() = runBlocking {
+    fun `extto parses search results with inline magnet links and filters ebooks`() = runBlocking {
         val html = """
             <html><body>
               <table>
+                <tr>
+                  <td><a href="/post-detail/dune-epub-999/" class="torrent-title-link"><b>Dune Complete EPUB</b></a></td>
+                  <td>12 MB</td>
+                  <td class="seeders">100</td>
+                </tr>
                 <tr>
                   <td><a href="/post-detail/dune-audiobook-123/" class="torrent-title-link"><b>Dune Audiobook Unabridged M4B</b></a></td>
                   <td><a class="dwn-btn search-magnet-btn" rel="nofollow" href="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Dune">Magnet</a></td>
@@ -75,15 +80,68 @@ class SourceParserTest {
             </body></html>
         """.trimIndent()
 
-        val source = ExttoSource { html }
+        val requested = mutableListOf<String>()
+        val source = ExttoSource(
+            htmlFetcher = { url, _ ->
+                requested += url
+                html
+            },
+            formPoster = { _, _, _ -> null }
+        )
         val results = source.search("https://extto.org", "Dune")
+        assertTrue(requested.first().contains("subcat=audio-books"))
         assertEquals(1, results.size)
         assertEquals("Dune Audiobook Unabridged M4B", results[0].title)
         assertEquals("https://extto.org/post-detail/dune-audiobook-123/", results[0].detailUrl)
         assertNotNull(results[0].magnetUri)
         assertTrue(results[0].magnetUri!!.startsWith("magnet:?xt=urn:btih:aaa"))
+        assertTrue(results[0].magnetUri!!.contains("&tr="))
         assertEquals("680 MB", results[0].sizeText)
         assertEquals(42, results[0].seeders)
+    }
+
+    @Test
+    fun `extto falls back across endpoints and resolves magnet via ajax`() = runBlocking {
+        val requested = mutableListOf<String>()
+        val emptyHtml = "<html><body><table></table></body></html>"
+        val matchHtml = """
+            <html><body>
+              <table>
+                <tr>
+                  <td><a href="/post-detail/5535fe/dune-messiah-m4b/" class="torrent-title-link">Dune Messiah M4B</a></td>
+                  <td>410 MB</td>
+                  <td class="seeders">15</td>
+                </tr>
+              </table>
+            </body></html>
+        """.trimIndent()
+
+        val source = ExttoSource(
+            htmlFetcher = { url, _ ->
+                requested += url
+                when {
+                    url.contains("subcat=audio-books") -> emptyHtml
+                    url.contains("/browse/?q=") -> matchHtml
+                    url.contains("/post-detail/") -> "<html><body>No inline magnet</body></html>"
+                    else -> ""
+                }
+            },
+            formPoster = { url, body, _ ->
+                if (url.endsWith("/ajax/getTorrentMagnet.php") && body.contains("5535fe")) {
+                    """{"magnet":"magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=Dune+Messiah"}"""
+                } else {
+                    null
+                }
+            }
+        )
+
+        val results = source.search("https://extto.org", "Dune Messiah")
+        assertEquals(2, requested.size)
+        assertEquals(1, results.size)
+
+        val magnet = source.resolveMagnet(results[0])
+        assertTrue(magnet.startsWith("magnet:?xt=urn:btih:bbb"))
+        assertTrue(magnet.contains("&tr="))
     }
 
     @Test

@@ -40,11 +40,20 @@ interface AudiobookSource {
 object SourceHttp {
     const val TIMEOUT_MS = 15_000
     const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
-    fun fetchHtml(url: String): String = fetchHtmlWithUrl(url).second
+    val DEFAULT_TRACKERS = listOf(
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://open.demonii.com:1337/announce",
+        "udp://explodie.org:6969/announce"
+    )
 
-    fun fetchHtmlWithUrl(url: String): Pair<String, String> {
+    fun fetchHtml(url: String, referer: String? = null): String =
+        fetchHtmlWithUrl(url, referer).second
+
+    fun fetchHtmlWithUrl(url: String, referer: String? = null): Pair<String, String> {
         val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
@@ -53,6 +62,9 @@ object SourceHttp {
             setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            if (!referer.isNullOrBlank()) {
+                setRequestProperty("Referer", referer)
+            }
         }
         return try {
             val code = conn.responseCode
@@ -73,6 +85,45 @@ object SourceHttp {
         } finally {
             conn.disconnect()
         }
+    }
+
+    fun postForm(url: String, formBody: String, referer: String? = null): String? {
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            instanceFollowRedirects = true
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            setRequestProperty("X-Requested-With", "XMLHttpRequest")
+            if (!referer.isNullOrBlank()) {
+                setRequestProperty("Referer", referer)
+            }
+        }
+        return try {
+            conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) return null
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Appends public UDP trackers if the magnet link doesn't already include any. */
+    fun ensureTrackers(magnetUri: String, trackers: List<String> = DEFAULT_TRACKERS): String {
+        val trimmed = magnetUri.trim()
+        if (!trimmed.startsWith("magnet:?", ignoreCase = true)) return trimmed
+        if (trimmed.contains("&tr=", ignoreCase = true)) return trimmed
+        val sb = StringBuilder(trimmed)
+        for (tr in trackers) {
+            sb.append("&tr=").append(java.net.URLEncoder.encode(tr, Charsets.UTF_8.name()))
+        }
+        return sb.toString()
     }
 
     /** Strips edition noise like `(Unabridged)`, subtitles after `:`, and punctuation for cleaner search queries. */
