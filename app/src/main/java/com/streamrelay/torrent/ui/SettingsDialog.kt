@@ -4,18 +4,27 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,11 +32,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.streamrelay.torrent.data.local.ChannelEntity
 import com.streamrelay.torrent.data.local.UserPrefs
+import com.streamrelay.torrent.ui.theme.RelayColors
+import com.streamrelay.torrent.ui.theme.RelayPillChip
+import com.streamrelay.torrent.ui.theme.RelayTextField
+import com.streamrelay.torrent.ui.theme.SheetDragHandle
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsDialog(
     prefs: UserPrefs,
@@ -46,122 +59,242 @@ fun SettingsDialog(
     var country by remember(prefs.discoverCountry) { mutableStateOf(prefs.discoverCountry) }
     var newChannelTitle by remember { mutableStateOf("") }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Settings") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RelayColors.SurfaceLow,
+        dragHandle = { SheetDragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RelayColors.TextPrimary
+            )
+
+            // Audiobook Sources
+            Surface(
+                color = RelayColors.SurfaceCard,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Audiobook Sources", style = MaterialTheme.typography.titleSmall)
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = abbEnabled, onCheckedChange = { abbEnabled = it })
-                    Text("AudioBookBay", style = MaterialTheme.typography.bodyMedium)
-                }
-                OutlinedTextField(
-                    value = abbUrl,
-                    onValueChange = { abbUrl = it },
-                    label = { Text("AudioBookBay base URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = exttoEnabled, onCheckedChange = { exttoEnabled = it })
-                    Text("Extto", style = MaterialTheme.typography.bodyMedium)
-                }
-                OutlinedTextField(
-                    value = exttoUrl,
-                    onValueChange = { exttoUrl = it },
-                    label = { Text("Extto base URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                HorizontalDivider()
-
-                Text("Discover Region", style = MaterialTheme.typography.titleSmall)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    listOf("us", "gb", "in", "ca", "au", "de", "fr").forEach { code ->
-                        FilterChip(
-                            selected = country.equals(code, ignoreCase = true),
-                            onClick = { country = code },
-                            label = { Text(code.uppercase()) }
+                    Text(
+                        text = "Audiobook Sources",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RelayColors.TextPrimary
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("AudioBookBay", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Mirror domain for search & direct RSS magnets",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+                        Switch(
+                            checked = abbEnabled,
+                            onCheckedChange = { abbEnabled = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RelayColors.OnAmber,
+                                checkedTrackColor = RelayColors.Amber
+                            )
                         )
                     }
-                }
+                    RelayTextField(
+                        value = abbUrl,
+                        onValueChange = { abbUrl = it },
+                        placeholder = "https://audiobookbay.lu",
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                HorizontalDivider()
+                    Spacer(Modifier.height(2.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Default Channel", style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = onRefreshChannels) { Text("Refresh") }
-                }
-                channels.forEach { ch ->
-                    FilterChip(
-                        selected = prefs.defaultChatId == ch.chatId,
-                        onClick = { onSelectDefaultChat(ch.chatId) },
-                        label = { Text(ch.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Extto Torrents", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Audiobooks-only search with AJAX magnet fallback",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+                        Switch(
+                            checked = exttoEnabled,
+                            onCheckedChange = { exttoEnabled = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RelayColors.OnAmber,
+                                checkedTrackColor = RelayColors.Amber
+                            )
+                        )
+                    }
+                    RelayTextField(
+                        value = exttoUrl,
+                        onValueChange = { exttoUrl = it },
+                        placeholder = "https://extto.org",
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            }
+
+            // Discover Region
+            Surface(
+                color = RelayColors.SurfaceCard,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(
-                        value = newChannelTitle,
-                        onValueChange = { newChannelTitle = it },
-                        label = { Text("New private channel") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        text = "Discover Region",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RelayColors.TextPrimary
                     )
-                    TextButton(
-                        enabled = newChannelTitle.isNotBlank(),
-                        onClick = {
-                            onCreateChannel(newChannelTitle)
-                            newChannelTitle = ""
-                        }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Create")
+                        listOf("us", "gb", "in", "ca", "au", "de", "fr").forEach { code ->
+                            RelayPillChip(
+                                label = code.uppercase(),
+                                selected = country.equals(code, ignoreCase = true),
+                                onClick = { country = code },
+                                unselectedContainer = RelayColors.SurfaceHigh
+                            )
+                        }
                     }
                 }
+            }
 
-                HorizontalDivider()
+            // Default Telegram Channel
+            Surface(
+                color = RelayColors.SurfaceCard,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Default Telegram Channel",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = RelayColors.TextPrimary
+                        )
+                        TextButton(onClick = onRefreshChannels) {
+                            Text("Refresh", color = RelayColors.Amber)
+                        }
+                    }
+                    if (channels.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            channels.forEach { ch ->
+                                RelayPillChip(
+                                    label = ch.title,
+                                    selected = prefs.defaultChatId == ch.chatId,
+                                    onClick = { onSelectDefaultChat(ch.chatId) },
+                                    unselectedContainer = RelayColors.SurfaceHigh
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RelayTextField(
+                            value = newChannelTitle,
+                            onValueChange = { newChannelTitle = it },
+                            placeholder = "New private channel name",
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            enabled = newChannelTitle.isNotBlank(),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = RelayColors.SurfaceHighest,
+                                contentColor = RelayColors.TextPrimary
+                            ),
+                            onClick = {
+                                onCreateChannel(newChannelTitle)
+                                newChannelTitle = ""
+                            }
+                        ) {
+                            Text("Create")
+                        }
+                    }
+                }
+            }
 
-                OutlinedButton(
+            // Account
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
                     onClick = {
                         onLogout()
                         onDismiss()
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = RelayColors.CoralSoft,
+                        contentColor = RelayColors.Coral
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
                 ) {
-                    Text("Sign Out of Telegram")
+                    Text("Sign Out")
+                }
+                Button(
+                    onClick = {
+                        onSaveSources(abbUrl, abbEnabled, exttoUrl, exttoEnabled, country)
+                        onDismiss()
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RelayColors.Amber,
+                        contentColor = RelayColors.OnAmber
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Text("Save Changes")
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onSaveSources(abbUrl, abbEnabled, exttoUrl, exttoEnabled, country)
-                    onDismiss()
-                }
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            Spacer(Modifier.height(10.dp))
         }
-    )
+    }
 }

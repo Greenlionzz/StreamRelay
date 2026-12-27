@@ -216,6 +216,30 @@ interface RssDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertItems(items: List<RssItemEntity>)
 
+    @Query(
+        """UPDATE rss_items
+           SET link = COALESCE(:link, link),
+               magnetUri = COALESCE(:magnetUri, magnetUri),
+               audioUrl = COALESCE(:audioUrl, audioUrl),
+               summary = COALESCE(:summary, summary),
+               coverUrl = COALESCE(:coverUrl, coverUrl),
+               author = COALESCE(:author, author),
+               formatTag = COALESCE(:formatTag, formatTag),
+               bitrateTag = COALESCE(:bitrateTag, bitrateTag)
+           WHERE id = :id"""
+    )
+    suspend fun updateItemMetadata(
+        id: String,
+        link: String?,
+        magnetUri: String?,
+        audioUrl: String?,
+        summary: String?,
+        coverUrl: String?,
+        author: String?,
+        formatTag: String?,
+        bitrateTag: String?
+    )
+
     @Query("SELECT * FROM rss_items ORDER BY publishedAt DESC LIMIT 300")
     fun observeAllItems(): Flow<List<RssItemEntity>>
 

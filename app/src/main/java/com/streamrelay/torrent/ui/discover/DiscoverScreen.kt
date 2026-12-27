@@ -14,51 +14,61 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.streamrelay.torrent.core.discover.DiscoverBook
 import com.streamrelay.torrent.core.discover.DiscoverRepository
 import com.streamrelay.torrent.core.sources.SourceResult
 import com.streamrelay.torrent.core.sources.SourceSearchBundle
+import com.streamrelay.torrent.ui.theme.CoverImage
+import com.streamrelay.torrent.ui.theme.RelayBadgePill
+import com.streamrelay.torrent.ui.theme.RelayColors
+import com.streamrelay.torrent.ui.theme.RelayPillChip
+import com.streamrelay.torrent.ui.theme.RelayTextField
+import com.streamrelay.torrent.ui.theme.SheetDragHandle
 
 @Composable
 fun DiscoverScreen(
@@ -85,7 +95,7 @@ fun DiscoverScreen(
 
     state.selectedBook?.let { book ->
         if (state.sourceBundle == null) {
-            BookDetailDialog(
+            BookDetailSheet(
                 book = book,
                 onDismiss = onDismissBook,
                 onSaveWantToRead = { onSaveWantToRead(book) },
@@ -95,7 +105,7 @@ fun DiscoverScreen(
     }
 
     state.sourceBundle?.let { bundle ->
-        SourceResultsDialog(
+        SourceResultsSheet(
             bundle = bundle,
             isSearching = state.isSearchingSources,
             resolvingUrl = state.resolvingResultUrl,
@@ -106,40 +116,72 @@ fun DiscoverScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Borderless search bar + refresh button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedTextField(
+            RelayTextField(
                 value = state.query,
                 onValueChange = onQueryChange,
-                placeholder = { Text("Search audiobooks…") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
+                placeholder = "Search audiobooks, authors…",
+                isPill = true,
+                leadingIcon = {
+                    Icon(
+                        Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = RelayColors.TextTertiary
+                    )
+                },
+                trailingIcon = if (state.query.isNotEmpty()) {
+                    {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Clear search",
+                            tint = RelayColors.TextTertiary,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    onQueryChange("")
+                                    onSelectGenre(DiscoverRepository.GENRE_FILTERS.first().first, "")
+                                }
+                                .padding(4.dp)
+                        )
+                    }
+                } else null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                containerColor = RelayColors.SurfaceCard,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = onRefresh) {
+            FilledTonalIconButton(
+                onClick = onRefresh,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = RelayColors.SurfaceCard,
+                    contentColor = RelayColors.TextPrimary
+                ),
+                modifier = Modifier.size(48.dp)
+            ) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh charts")
             }
         }
 
+        // Borderless tonal genre pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DiscoverRepository.GENRE_FILTERS.forEach { (label, query) ->
-                FilterChip(
+                RelayPillChip(
+                    label = label,
                     selected = state.selectedGenreLabel == label,
-                    onClick = { onSelectGenre(label, query) },
-                    label = { Text(label) }
+                    onClick = { onSelectGenre(label, query) }
                 )
             }
         }
@@ -147,7 +189,7 @@ fun DiscoverScreen(
         when {
             state.isLoading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(color = RelayColors.Amber)
                 }
             }
 
@@ -158,16 +200,27 @@ fun DiscoverScreen(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Surface(
+                        color = RelayColors.SurfaceCard,
+                        shape = RoundedCornerShape(22.dp)
                     ) {
-                        Text(
-                            text = state.error,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Button(onClick = onRefresh) { Text("Retry") }
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = state.error,
+                                color = RelayColors.Coral,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Button(
+                                onClick = onRefresh,
+                                shape = CircleShape
+                            ) {
+                                Text("Retry")
+                            }
+                        }
                     }
                 }
             }
@@ -177,19 +230,43 @@ fun DiscoverScreen(
                     Text(
                         text = "No audiobooks found.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = RelayColors.TextSecondary
                     )
                 }
             }
 
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    columns = GridCells.Adaptive(minSize = 156.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Text(
+                                text = if (state.selectedGenreLabel == "Top Charts" && state.query.isBlank()) {
+                                    "Trending Audiobooks"
+                                } else {
+                                    state.selectedGenreLabel
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                color = RelayColors.TextPrimary
+                            )
+                            Text(
+                                text = "${state.books.size} titles",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+                    }
                     items(state.books, key = { it.id }) { book ->
                         DiscoverBookCard(book = book, onClick = { onBookClick(book) })
                     }
@@ -204,39 +281,58 @@ private fun DiscoverBookCard(
     book: DiscoverBook,
     onClick: () -> Unit
 ) {
-    Card(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(18.dp))
+                .background(RelayColors.SurfaceCard)
+        ) {
+            CoverImage(
+                url = book.coverUrl,
+                contentDescription = book.title,
+                cornerRadius = 18.dp,
+                iconSize = 36.dp,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Subtle bottom gradient vignette so genre badge always reads crisply
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!book.coverUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = book.coverUrl,
-                        contentDescription = book.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                    .height(52.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xAA0B0C10))
+                        )
                     )
-                } else {
-                    Icon(
-                        Icons.Filled.Headphones,
-                        contentDescription = null,
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            )
+            book.genre?.takeIf { it.isNotBlank() }?.let { genre ->
+                RelayBadgePill(
+                    text = genre,
+                    containerColor = Color(0xB80B0C10),
+                    contentColor = RelayColors.TextPrimary,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                )
             }
+        }
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(
                 text = book.title,
                 style = MaterialTheme.typography.titleSmall,
+                color = RelayColors.TextPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -244,7 +340,7 @@ private fun DiscoverBookCard(
                 Text(
                     text = book.author,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = RelayColors.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -253,90 +349,130 @@ private fun DiscoverBookCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BookDetailDialog(
+private fun BookDetailSheet(
     book: DiscoverBook,
     onDismiss: () -> Unit,
     onSaveWantToRead: () -> Unit,
     onFindMagnet: () -> Unit
 ) {
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = book.title,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RelayColors.SurfaceLow,
+        dragHandle = { SheetDragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                if (!book.coverUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = book.coverUrl,
-                        contentDescription = book.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
-                }
-                if (book.author.isNotBlank()) {
-                    Text(
-                        text = book.author,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                val meta = listOfNotNull(book.genre, book.releaseDate).joinToString(" · ")
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (!book.summary.isNullOrBlank()) {
-                    Text(
-                        text = book.summary,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                CoverImage(
+                    url = book.coverUrl,
+                    contentDescription = book.title,
+                    cornerRadius = 18.dp,
+                    iconSize = 36.dp,
+                    modifier = Modifier.size(116.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onSaveWantToRead,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text("Want", maxLines = 1)
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = RelayColors.TextPrimary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (book.author.isNotBlank()) {
+                        Text(
+                            text = book.author,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = RelayColors.Amber
+                        )
                     }
-                    Button(
-                        onClick = onFindMagnet,
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 2.dp)
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text("Find Magnet", maxLines = 1)
+                        book.genre?.takeIf { it.isNotBlank() }?.let {
+                            RelayBadgePill(it)
+                        }
+                        book.releaseDate?.takeIf { it.isNotBlank() }?.let {
+                            RelayBadgePill(it)
+                        }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+
+            if (!book.summary.isNullOrBlank()) {
+                Surface(
+                    color = RelayColors.SurfaceCard,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = book.summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RelayColors.TextSecondary,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onSaveWantToRead,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = RelayColors.SurfaceHigh,
+                        contentColor = RelayColors.TextPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Want to Read", maxLines = 1)
+                }
+                Button(
+                    onClick = onFindMagnet,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RelayColors.Amber,
+                        contentColor = RelayColors.OnAmber
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Find Magnet", maxLines = 1)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
         }
-    )
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SourceResultsDialog(
+fun SourceResultsSheet(
     bundle: SourceSearchBundle,
     isSearching: Boolean,
     resolvingUrl: String?,
@@ -344,149 +480,178 @@ fun SourceResultsDialog(
     onSelect: (SourceResult) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Sources: ${bundle.query}",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (bundle.outcomes.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        bundle.outcomes.forEach { outcome ->
-                            val label = if (outcome.error != null) {
-                                "${outcome.sourceName}: ${outcome.error.take(28)}"
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RelayColors.SurfaceLow,
+        dragHandle = { SheetDragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .heightIn(min = 180.dp, max = 540.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Find Magnet",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = RelayColors.TextPrimary
+                )
+                Text(
+                    text = bundle.query,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RelayColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (bundle.outcomes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    bundle.outcomes.forEach { outcome ->
+                        val isErr = outcome.error != null
+                        RelayBadgePill(
+                            text = if (isErr) {
+                                "${outcome.sourceName}: ${outcome.error.take(30)}"
                             } else {
-                                "${outcome.sourceName}: ${outcome.results.size}"
-                            }
-                            Surface(
-                                color = if (outcome.error != null) {
-                                    MaterialTheme.colorScheme.errorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                },
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
+                                "${outcome.sourceName}: ${outcome.results.size} found"
+                            },
+                            containerColor = if (isErr) RelayColors.CoralSoft else RelayColors.EmeraldSoft,
+                            contentColor = if (isErr) RelayColors.Coral else RelayColors.Emerald
+                        )
                     }
                 }
+            }
 
-                error?.let {
+            error?.let {
+                Surface(
+                    color = RelayColors.CoralSoft,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
                         text = it,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
+                        color = RelayColors.Coral,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
                     )
                 }
+            }
 
-                when {
-                    isSearching -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(140.dp),
-                            contentAlignment = Alignment.Center
+            when {
+                isSearching -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CircularProgressIndicator()
-                                Text(
-                                    text = "Searching AudioBookBay & Extto…",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-                    }
-
-                    bundle.results.isEmpty() -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(100.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
+                            CircularProgressIndicator(color = RelayColors.Amber)
                             Text(
-                                text = "No matching torrents found.",
+                                text = "Searching AudioBookBay & Extto…",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = RelayColors.TextSecondary
                             )
                         }
                     }
+                }
 
-                    else -> {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(bundle.results, key = { "${it.sourceId}:${it.detailUrl}" }) { result ->
-                                val isResolving = resolvingUrl == result.detailUrl
-                                Card(modifier = Modifier.fillMaxWidth()) {
+                bundle.results.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No matching audiobook torrents found.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = RelayColors.TextSecondary
+                        )
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 20.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(bundle.results, key = { "${it.sourceId}:${it.detailUrl}" }) { result ->
+                            val isResolving = resolvingUrl == result.detailUrl
+                            Surface(
+                                color = RelayColors.SurfaceCard,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
                                     Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
                                             text = result.title,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = RelayColors.TextPrimary,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        val meta = listOfNotNull(
-                                            result.sourceName,
-                                            result.sizeText,
-                                            result.formatText,
-                                            result.seeders?.let { "$it seeders" }
-                                        ).joinToString(" · ")
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Text(
-                                                text = meta,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.weight(1f)
+                                            RelayBadgePill(
+                                                text = result.sourceName,
+                                                containerColor = RelayColors.AmberSoft,
+                                                contentColor = RelayColors.Amber
                                             )
-                                            if (isResolving) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(20.dp),
-                                                    strokeWidth = 2.dp
+                                            result.sizeText?.let { RelayBadgePill(it) }
+                                            result.formatText?.let { RelayBadgePill(it) }
+                                            result.seeders?.let {
+                                                RelayBadgePill(
+                                                    text = "$it seeders",
+                                                    containerColor = RelayColors.EmeraldSoft,
+                                                    contentColor = RelayColors.Emerald
                                                 )
-                                            } else {
-                                                TextButton(
-                                                    enabled = resolvingUrl == null,
-                                                    onClick = { onSelect(result) }
-                                                ) {
-                                                    Icon(
-                                                        Icons.Filled.Download,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Spacer(Modifier.size(4.dp))
-                                                    Text("Transfer")
-                                                }
                                             }
+                                        }
+                                    }
+                                    if (isResolving) {
+                                        CircularProgressIndicator(
+                                            color = RelayColors.Amber,
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        FilledTonalButton(
+                                            enabled = resolvingUrl == null,
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = RelayColors.Amber,
+                                                contentColor = RelayColors.OnAmber
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            onClick = { onSelect(result) }
+                                        ) {
+                                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Get", maxLines = 1)
                                         }
                                     }
                                 }
@@ -495,9 +660,6 @@ fun SourceResultsDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
         }
-    )
+    }
 }

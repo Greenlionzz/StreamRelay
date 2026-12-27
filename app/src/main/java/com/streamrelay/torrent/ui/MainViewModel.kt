@@ -38,6 +38,7 @@ data class MainUiState(
     val tasks: List<TorrentTaskEntity> = emptyList(),
     val liveProgress: Map<String, PipelineProgress> = emptyMap(),
     val channels: List<ChannelEntity> = emptyList(),
+    val taskCovers: Map<String, String> = emptyMap(),
     val errorBanner: String? = null,
     val refreshingChannels: Boolean = false,
     val pendingSourceUri: String? = null,
@@ -74,13 +75,25 @@ class MainViewModel(
         )
     }
 
+    private val taskCoversFlow = audiobookDao.observeAll().combine(MutableStateFlow(Unit)) { books, _ ->
+        buildMap<String, String> {
+            for (book in books) {
+                val tid = book.taskId ?: continue
+                val cover = book.coverUrl ?: continue
+                if (cover.isNotBlank()) put(tid, cover)
+            }
+        }
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         baseState,
+        taskCoversFlow,
         transientError,
         refreshing,
         pendingIntentSource
-    ) { base, err, isRefreshing, pending ->
+    ) { base, covers, err, isRefreshing, pending ->
         base.copy(
+            taskCovers = covers,
             errorBanner = err,
             refreshingChannels = isRefreshing,
             pendingSourceUri = pending?.first,

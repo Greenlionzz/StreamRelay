@@ -74,4 +74,46 @@ class RssParserTest {
         assertEquals("Asimov classic.", feed.items[0].summary)
         assertTrue(feed.items[0].publishedAt > 0L)
     }
+
+    @Test
+    fun `extracts abb poster from media_content and cleans metadata header into pills`() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"
+                 xmlns:media="http://search.yahoo.com/mrss/"
+                 xmlns:content="http://purl.org/rss/1.0/modules/content/">
+              <channel>
+                <title>AudioBook Bay (ABB)</title>
+                <link>https://audiobookbay.lu</link>
+                <item>
+                  <title>Fair Princess - Macronomicon</title>
+                  <link>https://audiobookbay.lu/abss/fair-princess-macronomicon/</link>
+                  <media:content url="/covers/fair-princess.jpg" medium="image" />
+                  <description><![CDATA[Shared by:Pinkmann11 Written by: Macronomicon Read by: Jesse Vilinsky Format: M4B Bitrate: 128 Kbps Unabridged Squirrel is a hard-hitting orphan raised in a traveling circus.]]></description>
+                  <pubDate>Sun, 27 Dec 2026 10:00:00 +0000</pubDate>
+                </item>
+                <item>
+                  <title>Fallback Poster Book</title>
+                  <link>https://audiobookbay.lu/abss/fallback-book/</link>
+                  <content:encoded><![CDATA[<p><img src="https://cdn.example.com/poster.webp" width="300" height="300" /></p><p>Story summary here.</p>]]></content:encoded>
+                  <pubDate>Sun, 27 Dec 2026 11:00:00 +0000</pubDate>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val feed = RssParser.parse("https://audiobookbay.lu/?feed=rss2&s=", xml)
+        assertEquals(2, feed.items.size)
+
+        val first = feed.items[0]
+        assertEquals("https://audiobookbay.lu/covers/fair-princess.jpg", first.coverUrl)
+        assertEquals("Macronomicon", first.author)
+        assertEquals("M4B", first.formatTag)
+        assertEquals("128 Kbps", first.bitrateTag)
+        assertTrue(first.summary!!.startsWith("Squirrel is a hard-hitting orphan"))
+
+        val second = feed.items[1]
+        assertEquals("https://cdn.example.com/poster.webp", second.coverUrl)
+        assertEquals("Story summary here.", second.summary)
+    }
 }

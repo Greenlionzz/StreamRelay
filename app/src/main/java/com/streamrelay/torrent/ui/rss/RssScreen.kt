@@ -1,5 +1,6 @@
 package com.streamrelay.torrent.ui.rss
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,28 +10,38 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,9 +50,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.streamrelay.torrent.data.local.RssItemEntity
+import com.streamrelay.torrent.ui.theme.CoverImage
+import com.streamrelay.torrent.ui.theme.RelayBadgePill
+import com.streamrelay.torrent.ui.theme.RelayColors
+import com.streamrelay.torrent.ui.theme.RelayPillChip
+import com.streamrelay.torrent.ui.theme.RelayTextField
+import com.streamrelay.torrent.ui.theme.SheetDragHandle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,13 +70,13 @@ fun RssScreen(
     onAddFeed: (String) -> Unit,
     onDeleteFeed: (String) -> Unit,
     onRefreshAll: () -> Unit,
-    onTransferMagnet: (RssItemEntity) -> Unit,
+    onTransferItem: (RssItemEntity) -> Unit,
     onSearchSources: (RssItemEntity) -> Unit,
     onSaveWantToRead: (RssItemEntity) -> Unit,
     onShowMessage: (String) -> Unit,
     onConsumeMessage: () -> Unit
 ) {
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showAddSheet by remember { mutableStateOf(false) }
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
 
     LaunchedEffect(state.message) {
@@ -68,11 +86,11 @@ fun RssScreen(
         }
     }
 
-    if (showAddDialog) {
-        AddFeedDialog(
-            onDismiss = { showAddDialog = false },
+    if (showAddSheet) {
+        AddFeedSheet(
+            onDismiss = { showAddSheet = false },
             onConfirm = { url ->
-                showAddDialog = false
+                showAddSheet = false
                 onAddFeed(url)
             }
         )
@@ -82,26 +100,58 @@ fun RssScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("RSS Feeds (${state.feeds.size})", style = MaterialTheme.typography.titleMedium)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text(
+                    text = "RSS Feeds",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = RelayColors.TextPrimary
+                )
+                Text(
+                    text = "${state.feeds.size} subscribed · ${state.items.size} items",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RelayColors.TextTertiary
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (state.isRefreshing) {
                     CircularProgressIndicator(
+                        color = RelayColors.Amber,
                         modifier = Modifier
-                            .padding(end = 8.dp)
-                            .size(18.dp),
+                            .padding(end = 6.dp)
+                            .size(20.dp),
                         strokeWidth = 2.dp
                     )
                 } else {
-                    IconButton(onClick = onRefreshAll, enabled = state.feeds.isNotEmpty()) {
+                    FilledTonalIconButton(
+                        onClick = onRefreshAll,
+                        enabled = state.feeds.isNotEmpty(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = RelayColors.SurfaceCard,
+                            contentColor = RelayColors.TextPrimary
+                        )
+                    ) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh feeds")
                     }
                 }
-                IconButton(onClick = { showAddDialog = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = "Add RSS feed")
+                FilledTonalButton(
+                    onClick = { showAddSheet = true },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = RelayColors.Amber,
+                        contentColor = RelayColors.OnAmber
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add Feed")
                 }
             }
         }
@@ -111,33 +161,30 @@ fun RssScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 state.feeds.forEach { feed ->
-                    InputChip(
-                        selected = feed.lastError != null,
+                    val hasErr = feed.lastError != null
+                    RelayPillChip(
+                        label = feed.title,
+                        selected = hasErr,
+                        selectedContainer = RelayColors.CoralSoft,
+                        selectedContent = RelayColors.Coral,
+                        unselectedContainer = RelayColors.SurfaceCard,
+                        unselectedContent = RelayColors.TextPrimary,
                         onClick = {
                             feed.lastError?.let { onShowMessage("${feed.title}: $it") }
                         },
-                        label = {
-                            Text(
-                                text = feed.title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        trailingContent = {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Remove feed",
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onDeleteFeed(feed.id) }
                             )
-                        },
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { onDeleteFeed(feed.id) },
-                                modifier = Modifier.size(18.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = "Remove feed",
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
                         }
                     )
                 }
@@ -151,78 +198,51 @@ fun RssScreen(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    color = RelayColors.SurfaceCard,
+                    shape = RoundedCornerShape(24.dp)
                 ) {
-                    Text(
-                        text = if (state.feeds.isEmpty()) "No RSS feeds added" else "No feed items yet",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Tap + to add an audiobook RSS or Atom feed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Column(
+                        modifier = Modifier.padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.RssFeed,
+                            contentDescription = null,
+                            tint = RelayColors.Amber,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = if (state.feeds.isEmpty()) "No RSS feeds added" else "No feed items yet",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = RelayColors.TextPrimary
+                        )
+                        Text(
+                            text = "Add an audiobook RSS or Atom feed to see posters, metadata, and quick transfers.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RelayColors.TextSecondary
+                        )
+                    }
                 }
             }
         } else {
-            LazyColumn(
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 360.dp),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(state.items, key = { it.id }) { item ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = dateFormat.format(Date(item.publishedAt)),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            item.summary?.takeIf { it.isNotBlank() }?.let {
-                                Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                TextButton(onClick = { onSaveWantToRead(item) }) {
-                                    Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.size(4.dp))
-                                    Text("Want")
-                                }
-                                if (!item.magnetUri.isNullOrBlank()) {
-                                    TextButton(onClick = { onTransferMagnet(item) }) {
-                                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("Transfer")
-                                    }
-                                } else {
-                                    TextButton(onClick = { onSearchSources(item) }) {
-                                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("Find")
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    RssItemCard(
+                        item = item,
+                        dateLabel = dateFormat.format(Date(item.publishedAt)),
+                        isResolving = state.resolvingItemId == item.id,
+                        onTransfer = { onTransferItem(item) },
+                        onSearchSources = { onSearchSources(item) },
+                        onSaveWantToRead = { onSaveWantToRead(item) }
+                    )
                 }
             }
         }
@@ -230,34 +250,220 @@ fun RssScreen(
 }
 
 @Composable
-private fun AddFeedDialog(
+private fun RssItemCard(
+    item: RssItemEntity,
+    dateLabel: String,
+    isResolving: Boolean,
+    onTransfer: () -> Unit,
+    onSearchSources: () -> Unit,
+    onSaveWantToRead: () -> Unit
+) {
+    Surface(
+        color = RelayColors.SurfaceCard,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                CoverImage(
+                    url = item.coverUrl,
+                    contentDescription = item.title,
+                    cornerRadius = 12.dp,
+                    iconSize = 26.dp,
+                    modifier = Modifier.size(width = 76.dp, height = 104.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = RelayColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val sub = listOfNotNull(item.author?.takeIf { it.isNotBlank() }, dateLabel)
+                        .joinToString(" · ")
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!item.magnetUri.isNullOrBlank()) {
+                            RelayBadgePill(
+                                text = "Magnet",
+                                containerColor = RelayColors.EmeraldSoft,
+                                contentColor = RelayColors.Emerald
+                            )
+                        } else if (item.isAbbDetailLink) {
+                            RelayBadgePill(
+                                text = "ABB",
+                                containerColor = RelayColors.AmberSoft,
+                                contentColor = RelayColors.Amber
+                            )
+                        }
+                        item.formatTag?.let { RelayBadgePill(it) }
+                        item.bitrateTag?.let { RelayBadgePill(it) }
+                    }
+                    item.summary?.takeIf { it.isNotBlank() }?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RelayColors.TextSecondary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = onSaveWantToRead,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = RelayColors.SurfaceHigh,
+                        contentColor = RelayColors.TextPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Want", style = MaterialTheme.typography.labelMedium)
+                }
+
+                if (item.canTransferDirectly) {
+                    FilledTonalButton(
+                        onClick = onSearchSources,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = RelayColors.SurfaceHigh,
+                            contentColor = RelayColors.TextSecondary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Find", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Button(
+                        enabled = !isResolving,
+                        onClick = onTransfer,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RelayColors.Amber,
+                            contentColor = RelayColors.OnAmber
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        if (isResolving) {
+                            CircularProgressIndicator(
+                                color = RelayColors.OnAmber,
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text("Transfer", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    Button(
+                        onClick = onSearchSources,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RelayColors.Amber,
+                            contentColor = RelayColors.OnAmber
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Find Magnet", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddFeedSheet(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
     var url by remember { mutableStateOf("") }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Add RSS / Atom Feed") },
-        text = {
-            OutlinedTextField(
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RelayColors.SurfaceLow,
+        dragHandle = { SheetDragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Add RSS / Atom Feed",
+                style = MaterialTheme.typography.titleLarge,
+                color = RelayColors.TextPrimary
+            )
+            Text(
+                text = "Supports AudioBookBay RSS (e.g. https://audiobookbay.lu/?feed=rss2&s=), Atom feeds, and podcast feeds.",
+                style = MaterialTheme.typography.bodySmall,
+                color = RelayColors.TextSecondary
+            )
+            RelayTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text("https://example.com/feed.xml") },
-                singleLine = true,
+                placeholder = "https://example.com/feed.xml",
                 modifier = Modifier.fillMaxWidth()
             )
-        },
-        confirmButton = {
-            TextButton(
+            Button(
                 enabled = url.trim().startsWith("http"),
-                onClick = { onConfirm(url.trim()) }
+                onClick = { onConfirm(url.trim()) },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RelayColors.Amber,
+                    contentColor = RelayColors.OnAmber
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
             ) {
-                Text("Add")
+                Text("Subscribe")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            Spacer(Modifier.height(8.dp))
         }
-    )
+    }
 }

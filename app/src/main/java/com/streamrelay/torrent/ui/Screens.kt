@@ -1,7 +1,13 @@
 package com.streamrelay.torrent.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,51 +17,48 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,63 +67,31 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.data.local.ChannelEntity
 import com.streamrelay.torrent.data.local.TorrentTaskEntity
+import com.streamrelay.torrent.ui.theme.CoverImage
+import com.streamrelay.torrent.ui.theme.RelayBadgePill
+import com.streamrelay.torrent.ui.theme.RelayColors
+import com.streamrelay.torrent.ui.theme.RelayPillChip
+import com.streamrelay.torrent.ui.theme.RelayProgressBar
+import com.streamrelay.torrent.ui.theme.RelayTextField
+import com.streamrelay.torrent.ui.theme.SheetDragHandle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
-
-@Composable
-fun StreamRelayRoot(viewModel: MainViewModel) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val hasUnseenCrash by CrashLogger.hasUnseenCrash.collectAsStateWithLifecycle()
-    val snackbarHostState = remember { SnackbarHostState() }
-    var showCrashLog by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.errorBanner) {
-        state.errorBanner?.let {
-            snackbarHostState.showSnackbar(it)
-            viewModel.clearError()
-        }
-    }
-
-    if (showCrashLog) {
-        CrashLogDialog(
-            onDismiss = {
-                CrashLogger.dismissCrashBanner()
-                showCrashLog = false
-            }
-        )
-    }
-
-    if (state.authState is TelegramAuthState.Ready) {
-        PipelineHomeScreen(
-            state = state,
-            hasUnseenCrash = hasUnseenCrash,
-            onOpenCrashLog = { showCrashLog = true },
-            snackbarHostState = snackbarHostState,
-            viewModel = viewModel
-        )
-    } else {
-        TelegramLoginScreen(
-            state = state,
-            hasUnseenCrash = hasUnseenCrash,
-            onOpenCrashLog = { showCrashLog = true },
-            snackbarHostState = snackbarHostState,
-            viewModel = viewModel
-        )
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,11 +111,27 @@ internal fun TelegramLoginScreen(
     var password by remember { mutableStateOf("") }
 
     Scaffold(
+        containerColor = RelayColors.Obsidian,
         topBar = {
             TopAppBar(
-                title = { Text("StreamRelay — Sign in") },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = RelayColors.Obsidian),
+                title = {
+                    Text(
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = RelayColors.TextPrimary)) { append("Stream") }
+                            withStyle(SpanStyle(color = RelayColors.Amber)) { append("Relay") }
+                        },
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
                 actions = {
-                    IconButton(onClick = onOpenCrashLog) {
+                    FilledTonalIconButton(
+                        onClick = onOpenCrashLog,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = RelayColors.SurfaceCard,
+                            contentColor = RelayColors.TextSecondary
+                        )
+                    ) {
                         Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log")
                     }
                 }
@@ -152,237 +139,178 @@ internal fun TelegramLoginScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(20.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
         ) {
-            if (hasUnseenCrash) {
-                CrashBannerCard(onClick = onOpenCrashLog)
-            }
-            Text(
-                text = "Connect your Telegram account to stream sequential torrent chunks into private channels.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-
-            when (val auth = state.authState) {
-                is TelegramAuthState.Uninitialized,
-                is TelegramAuthState.Error -> {
-                    if (auth is TelegramAuthState.Error) {
-                        Text(
-                            text = auth.message,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    OutlinedTextField(
-                        value = apiId,
-                        onValueChange = { apiId = it },
-                        label = { Text("Telegram API ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = apiHash,
-                        onValueChange = { apiHash = it },
-                        label = { Text("Telegram API Hash") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { viewModel.saveAndStartTelegram(apiId, apiHash) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Continue")
-                    }
-                    Text(
-                        text = "Get API credentials from my.telegram.org.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                is TelegramAuthState.WaitingForPhone -> {
-                    OutlinedTextField(
-                        value = phone,
-                        onValueChange = { phone = it },
-                        label = { Text("Phone number (+country code)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { viewModel.submitPhone(phone) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Send Code")
-                    }
-                }
-
-                is TelegramAuthState.WaitingForCode -> {
-                    OutlinedTextField(
-                        value = code,
-                        onValueChange = { code = it },
-                        label = { Text("Login Code") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { viewModel.submitCode(code) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Verify Code")
-                    }
-                }
-
-                is TelegramAuthState.WaitingForPassword -> {
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text(auth.hint?.let { "2FA Password ($it)" } ?: "2FA Password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { viewModel.submitPassword(password) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Sign In")
-                    }
-                }
-
-                is TelegramAuthState.LoggingOut -> Text("Signing out…")
-                is TelegramAuthState.Ready -> Unit
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PipelineHomeScreen(
-    state: MainUiState,
-    hasUnseenCrash: Boolean,
-    onOpenCrashLog: () -> Unit,
-    snackbarHostState: SnackbarHostState,
-    viewModel: MainViewModel
-) {
-    var showAddDialog by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.pendingSourceUri) {
-        if (state.pendingSourceUri != null) {
-            showAddDialog = true
-        }
-    }
-
-    if (showAddDialog) {
-        AddTorrentDialog(
-            initialSourceUri = state.pendingSourceUri.orEmpty(),
-            initialIsTorrentFile = state.pendingIsTorrentFile,
-            channels = state.channels,
-            defaultChatId = state.prefs.defaultChatId,
-            defaultThreshold = state.prefs.defaultThresholdPercent,
-            defaultChunkMb = state.prefs.defaultChunkSizeMb,
-            defaultDeleteChunks = state.prefs.deleteChunksAfterUpload,
-            onRefreshChannels = viewModel::refreshChannels,
-            onCreateChannel = viewModel::createPrivateChannel,
-            onPickTorrentUri = viewModel::copyTorrentToCache,
-            onDismiss = {
-                showAddDialog = false
-                viewModel.consumePendingSource()
-            },
-            onConfirm = { uri, isFile, chatId, threshold, chunkMb, deleteChunks ->
-                showAddDialog = false
-                viewModel.consumePendingSource()
-                viewModel.addTorrent(uri, isFile, chatId, threshold, chunkMb, deleteChunks)
-            }
-        )
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("StreamRelay") },
-                actions = {
-                    IconButton(onClick = onOpenCrashLog) {
-                        Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log")
-                    }
-                    IconButton(onClick = viewModel::refreshChannels) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh channels")
-                    }
-                    IconButton(onClick = viewModel::logout) {
-                        Icon(Icons.Filled.Logout, contentDescription = "Sign out")
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { showAddDialog = true },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                text = { Text("Add Torrent") }
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { padding ->
-        if (state.tasks.isEmpty()) {
-            Column(
+            Surface(
+                color = RelayColors.SurfaceCard,
+                shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .widthIn(max = 460.dp)
+                    .fillMaxWidth()
             ) {
-                if (hasUnseenCrash) {
-                    CrashBannerCard(onClick = onOpenCrashLog)
-                }
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier
+                        .padding(24.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "No active torrent streams",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Tap Add Torrent or open a magnet link to begin.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (hasUnseenCrash) {
-                    item(key = "crash_banner") {
+                    if (hasUnseenCrash) {
                         CrashBannerCard(onClick = onOpenCrashLog)
                     }
-                }
-                items(state.tasks, key = { it.id }) { task ->
-                    TorrentTaskCard(
-                        task = task,
-                        live = state.liveProgress[task.id],
-                        onPause = { viewModel.pauseTorrent(task.id) },
-                        onResume = { viewModel.resumeTorrent(task.id) },
-                        onCancel = { viewModel.cancelTorrent(task.id) },
-                        onDelete = { viewModel.deleteTask(task.id) }
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(RelayColors.AmberSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.RadioButtonChecked,
+                            contentDescription = null,
+                            tint = RelayColors.Amber,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Text(
+                        text = "Connect Telegram",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = RelayColors.TextPrimary
                     )
+                    Text(
+                        text = "Sign in to stream sequential torrent chunks directly into your private Telegram channel and listen anywhere.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RelayColors.TextSecondary
+                    )
+
+                    when (val auth = state.authState) {
+                        is TelegramAuthState.Uninitialized,
+                        is TelegramAuthState.Error -> {
+                            if (auth is TelegramAuthState.Error) {
+                                Surface(
+                                    color = RelayColors.CoralSoft,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = auth.message,
+                                        color = RelayColors.Coral,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+                            RelayTextField(
+                                value = apiId,
+                                onValueChange = { apiId = it },
+                                placeholder = "Telegram API ID",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            RelayTextField(
+                                value = apiHash,
+                                onValueChange = { apiHash = it },
+                                placeholder = "Telegram API Hash",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { viewModel.saveAndStartTelegram(apiId, apiHash) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RelayColors.Amber,
+                                    contentColor = RelayColors.OnAmber
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                            ) {
+                                Text("Continue")
+                            }
+                            Text(
+                                text = "Get API credentials from my.telegram.org.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+
+                        is TelegramAuthState.WaitingForPhone -> {
+                            RelayTextField(
+                                value = phone,
+                                onValueChange = { phone = it },
+                                placeholder = "Phone number (+country code)",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { viewModel.submitPhone(phone) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RelayColors.Amber,
+                                    contentColor = RelayColors.OnAmber
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                            ) {
+                                Text("Send Code")
+                            }
+                        }
+
+                        is TelegramAuthState.WaitingForCode -> {
+                            RelayTextField(
+                                value = code,
+                                onValueChange = { code = it },
+                                placeholder = "Login Code",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { viewModel.submitCode(code) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RelayColors.Amber,
+                                    contentColor = RelayColors.OnAmber
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                            ) {
+                                Text("Verify Code")
+                            }
+                        }
+
+                        is TelegramAuthState.WaitingForPassword -> {
+                            RelayTextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                placeholder = auth.hint?.let { "2FA Password ($it)" } ?: "2FA Password",
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { viewModel.submitPassword(password) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RelayColors.Amber,
+                                    contentColor = RelayColors.OnAmber
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                            ) {
+                                Text("Sign In")
+                            }
+                        }
+
+                        is TelegramAuthState.LoggingOut -> Text(
+                            "Signing out…",
+                            color = RelayColors.TextSecondary
+                        )
+
+                        is TelegramAuthState.Ready -> Unit
+                    }
                 }
-                item { Spacer(Modifier.height(72.dp)) }
             }
         }
     }
@@ -392,6 +320,7 @@ private fun PipelineHomeScreen(
 internal fun TorrentTaskCard(
     task: TorrentTaskEntity,
     live: PipelineProgress?,
+    coverUrl: String? = null,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -401,9 +330,11 @@ internal fun TorrentTaskCard(
     val total = maxOf(task.totalSizeBytes, live?.totalSizeBytes ?: 0L)
     val downloaded = maxOf(task.downloadedBytes, live?.downloadedBytes ?: 0L)
     val uploaded = maxOf(task.uploadedBytes, live?.uploadedBytes ?: 0L)
-    val dlSpeed = live?.downloadSpeedBytesPerSec ?: 0L
-    val ulSpeed = live?.uploadSpeedBytesPerSec ?: 0L
-    val peers = live?.peers ?: 0
+    val isActiveTransfer = !status.isTerminal && status != TorrentPipelineStatus.PAUSED
+    // Never show stale speed or peer counts when paused or finished.
+    val dlSpeed = if (isActiveTransfer) live?.downloadSpeedBytesPerSec ?: 0L else 0L
+    val ulSpeed = if (isActiveTransfer) live?.uploadSpeedBytesPerSec ?: 0L else 0L
+    val peers = if (isActiveTransfer) live?.peers ?: 0 else 0
 
     val dlFraction = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
     val ulFraction = if (total > 0L) (uploaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
@@ -412,133 +343,195 @@ internal fun TorrentTaskCard(
     } else {
         status.label
     }
+    val (pillBg, pillFg) = when (status) {
+        TorrentPipelineStatus.COMPLETED -> RelayColors.EmeraldSoft to RelayColors.Emerald
+        TorrentPipelineStatus.FAILED, TorrentPipelineStatus.CANCELLED -> RelayColors.CoralSoft to RelayColors.Coral
+        TorrentPipelineStatus.PAUSED -> RelayColors.SurfaceHighest to RelayColors.TextSecondary
+        TorrentPipelineStatus.STREAMING -> RelayColors.CyanSoft to RelayColors.Cyan
+        else -> RelayColors.AmberSoft to RelayColors.Amber
+    }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        color = RelayColors.SurfaceCard,
+        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = live?.name?.ifBlank { task.name } ?: task.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                if (!coverUrl.isNullOrBlank()) {
+                    CoverImage(
+                        url = coverUrl,
+                        contentDescription = task.name,
+                        cornerRadius = 10.dp,
+                        iconSize = 20.dp,
+                        modifier = Modifier.size(width = 44.dp, height = 58.dp)
                     )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = live?.name?.ifBlank { task.name } ?: task.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = RelayColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    RelayBadgePill(
+                        text = statusLabel,
+                        containerColor = pillBg,
+                        contentColor = pillFg
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (status.isTerminal) {
+                        FilledTonalIconButton(
+                            onClick = onDelete,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = RelayColors.SurfaceHigh,
+                                contentColor = RelayColors.TextSecondary
+                            ),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Remove", modifier = Modifier.size(18.dp))
+                        }
+                    } else {
+                        if (status == TorrentPipelineStatus.PAUSED) {
+                            FilledTonalIconButton(
+                                onClick = onResume,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = RelayColors.Amber,
+                                    contentColor = RelayColors.OnAmber
+                                ),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = "Resume", modifier = Modifier.size(18.dp))
+                            }
+                        } else {
+                            FilledTonalIconButton(
+                                onClick = onPause,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = RelayColors.SurfaceHigh,
+                                    contentColor = RelayColors.TextPrimary
+                                ),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Filled.Pause, contentDescription = "Pause", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Cancel",
+                                tint = RelayColors.TextTertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Torrent Download track (Amber)
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Torrent Download", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        "Torrent Download",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextSecondary
+                    )
                     val speedText = if (dlSpeed > 0) " · ${ByteFormat.speed(dlSpeed)}" else ""
-                    val peerText = if (peers > 0 && !status.isTerminal) " · $peers peers" else ""
+                    val peerText = if (peers > 0) " · $peers peers" else ""
                     Text(
                         text = "${(dlFraction * 100).toInt()}%$speedText$peerText",
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.Amber
                     )
                 }
-                LinearProgressIndicator(progress = { dlFraction }, modifier = Modifier.fillMaxWidth())
+                RelayProgressBar(
+                    progress = dlFraction,
+                    color = RelayColors.Amber,
+                    height = 7.dp
+                )
                 val contiguous = maxOf(task.contiguousBytes, live?.contiguousBytes ?: 0L)
                 val dlSubText = if (!status.isTerminal && contiguous < downloaded) {
-                    "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)} (contiguous: ${ByteFormat.bytes(contiguous)})"
+                    "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)} · contiguous ${ByteFormat.bytes(contiguous)}"
                 } else {
                     "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)}"
                 }
                 Text(
                     text = dlSubText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = RelayColors.TextTertiary
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Telegram Upload track (Cyan)
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Telegram Upload", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        "Telegram Upload",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextSecondary
+                    )
                     val speedText = if (ulSpeed > 0) " · ${ByteFormat.speed(ulSpeed)}" else ""
                     Text(
                         text = "${(ulFraction * 100).toInt()}%$speedText",
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.Cyan
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { ulFraction },
-                    color = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.fillMaxWidth()
+                RelayProgressBar(
+                    progress = ulFraction,
+                    color = RelayColors.Cyan,
+                    height = 7.dp
                 )
                 val triggerText = if (uploaded == 0L && total > 0L && !status.isTerminal) {
                     val byPct = (total * task.thresholdPercent.toLong()) / 100L
                     val trigger = minOf(byPct, task.chunkSizeBytes).coerceAtLeast(1L)
-                    " · starts at ${ByteFormat.bytes(trigger)} contiguous"
+                    " · starts at ${ByteFormat.bytes(trigger)}"
                 } else {
                     ""
                 }
                 Text(
                     text = "${ByteFormat.bytes(uploaded)} / ${ByteFormat.bytes(total)}$triggerText",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = RelayColors.TextTertiary
                 )
             }
 
             task.errorMessage?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    text = it,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                if (status.isTerminal) {
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Remove")
-                    }
-                } else {
-                    if (status == TorrentPipelineStatus.PAUSED) {
-                        IconButton(onClick = onResume) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = "Resume")
-                        }
-                    } else {
-                        IconButton(onClick = onPause) {
-                            Icon(Icons.Filled.Pause, contentDescription = "Pause")
-                        }
-                    }
-                    IconButton(onClick = onCancel) {
-                        Icon(Icons.Filled.Close, contentDescription = "Cancel")
-                    }
+                Surface(
+                    color = RelayColors.CoralSoft,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = it,
+                        color = RelayColors.Coral,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddTorrentDialog(
     initialSourceUri: String,
@@ -550,7 +543,7 @@ internal fun AddTorrentDialog(
     defaultDeleteChunks: Boolean,
     onRefreshChannels: () -> Unit,
     onCreateChannel: (String) -> Unit,
-    onPickTorrentUri: suspend (android.net.Uri) -> String?,
+    onPickTorrentUri: suspend (Uri) -> String?,
     onDismiss: () -> Unit,
     onConfirm: (String, Boolean, Long, Int, Int, Boolean) -> Unit
 ) {
@@ -579,124 +572,214 @@ internal fun AddTorrentDialog(
         }
     }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Add Torrent Stream") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !isTorrentFile,
-                        onClick = { isTorrentFile = false },
-                        label = { Text("Magnet") }
-                    )
-                    FilterChip(
-                        selected = isTorrentFile,
-                        onClick = { isTorrentFile = true },
-                        label = { Text(".torrent File") }
-                    )
-                }
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RelayColors.SurfaceLow,
+        dragHandle = { SheetDragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Add Torrent Stream",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RelayColors.TextPrimary
+            )
 
-                OutlinedTextField(
-                    value = sourceUri,
-                    onValueChange = { sourceUri = it },
-                    label = { Text(if (isTorrentFile) "Torrent file path" else "magnet:?xt=urn:btih:...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RelayPillChip(
+                    label = "Magnet Link",
+                    selected = !isTorrentFile,
+                    onClick = { isTorrentFile = false }
                 )
+                RelayPillChip(
+                    label = ".torrent File",
+                    selected = isTorrentFile,
+                    onClick = { isTorrentFile = true }
+                )
+            }
 
-                if (isTorrentFile) {
-                    OutlinedButton(
-                        onClick = { filePicker.launch(arrayOf("application/x-bittorrent", "*/*")) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                        Spacer(Modifier.padding(4.dp))
-                        Text("Pick .torrent file")
-                    }
-                }
+            RelayTextField(
+                value = sourceUri,
+                onValueChange = { sourceUri = it },
+                placeholder = if (isTorrentFile) "Torrent file path" else "magnet:?xt=urn:btih:…",
+                modifier = Modifier.fillMaxWidth()
+            )
 
-                HorizontalDivider()
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            if (isTorrentFile) {
+                FilledTonalButton(
+                    onClick = { filePicker.launch(arrayOf("application/x-bittorrent", "*/*")) },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = RelayColors.SurfaceHigh,
+                        contentColor = RelayColors.TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Private Channel", style = MaterialTheme.typography.labelMedium)
-                    TextButton(onClick = onRefreshChannels) { Text("Refresh") }
-                }
-
-                channels.forEach { channel ->
-                    FilterChip(
-                        selected = selectedChatId == channel.chatId,
-                        onClick = { selectedChatId = channel.chatId },
-                        label = { Text(channel.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = newChannelTitle,
-                        onValueChange = { newChannelTitle = it },
-                        label = { Text("New channel name") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        enabled = newChannelTitle.isNotBlank(),
-                        onClick = {
-                            onCreateChannel(newChannelTitle)
-                            newChannelTitle = ""
-                        }
-                    ) { Text("Create") }
-                }
-
-                HorizontalDivider()
-
-                Column {
-                    Text(
-                        text = "Start upload threshold: ${threshold.roundToInt()}%",
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    Slider(
-                        value = threshold,
-                        onValueChange = { threshold = it },
-                        valueRange = 1f..50f
-                    )
-                }
-
-                Column {
-                    Text(
-                        text = "Chunk size: ${chunkMb.roundToInt()} MB",
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    Slider(
-                        value = chunkMb,
-                        onValueChange = { chunkMb = it },
-                        valueRange = 10f..500f
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = deleteChunks, onCheckedChange = { deleteChunks = it })
-                    Text("Clean up temp & downloaded files after upload", style = MaterialTheme.typography.bodySmall)
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pick .torrent file")
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
+
+            Surface(
+                color = RelayColors.SurfaceCard,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Private Channel", style = MaterialTheme.typography.titleSmall)
+                        TextButton(onClick = onRefreshChannels) {
+                            Text("Refresh", color = RelayColors.Amber)
+                        }
+                    }
+
+                    if (channels.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            channels.forEach { channel ->
+                                RelayPillChip(
+                                    label = channel.title,
+                                    selected = selectedChatId == channel.chatId,
+                                    onClick = { selectedChatId = channel.chatId },
+                                    unselectedContainer = RelayColors.SurfaceHigh
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RelayTextField(
+                            value = newChannelTitle,
+                            onValueChange = { newChannelTitle = it },
+                            placeholder = "New channel name",
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            enabled = newChannelTitle.isNotBlank(),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = RelayColors.SurfaceHighest,
+                                contentColor = RelayColors.TextPrimary
+                            ),
+                            onClick = {
+                                onCreateChannel(newChannelTitle)
+                                newChannelTitle = ""
+                            }
+                        ) {
+                            Text("Create")
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                color = RelayColors.SurfaceCard,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Start upload threshold", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "${threshold.roundToInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RelayColors.Amber
+                            )
+                        }
+                        Slider(
+                            value = threshold,
+                            onValueChange = { threshold = it },
+                            valueRange = 1f..50f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = RelayColors.Amber,
+                                activeTrackColor = RelayColors.Amber,
+                                inactiveTrackColor = RelayColors.SurfaceHighest
+                            )
+                        )
+                    }
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Chunk size", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "${chunkMb.roundToInt()} MB",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RelayColors.Cyan
+                            )
+                        }
+                        Slider(
+                            value = chunkMb,
+                            onValueChange = { chunkMb = it },
+                            valueRange = 10f..500f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = RelayColors.Cyan,
+                                activeTrackColor = RelayColors.Cyan,
+                                inactiveTrackColor = RelayColors.SurfaceHighest
+                            )
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Clean up downloaded files after upload",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RelayColors.TextSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = deleteChunks,
+                            onCheckedChange = { deleteChunks = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RelayColors.OnAmber,
+                                checkedTrackColor = RelayColors.Amber
+                            )
+                        )
+                    }
+                }
+            }
+
+            Button(
                 enabled = sourceUri.isNotBlank() && selectedChatId != null,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RelayColors.Amber,
+                    contentColor = RelayColors.OnAmber
+                ),
                 onClick = {
-                    val chatId = selectedChatId ?: return@TextButton
+                    val chatId = selectedChatId ?: return@Button
                     onConfirm(
                         sourceUri.trim(),
                         isTorrentFile,
@@ -705,102 +788,137 @@ internal fun AddTorrentDialog(
                         chunkMb.roundToInt(),
                         deleteChunks
                     )
-                }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
             ) {
-                Text("Start")
+                Text("Start Streaming Transfer")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            Spacer(Modifier.height(10.dp))
         }
-    )
+    }
 }
 
 @Composable
 internal fun CrashBannerCard(onClick: () -> Unit) {
-    Card(
+    Surface(
         onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        color = RelayColors.CoralSoft,
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 Icons.Filled.BugReport,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer
+                tint = RelayColors.Coral
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Previous crash recorded",
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
+                    color = RelayColors.Coral
                 )
                 Text(
-                    text = "Tap to inspect or copy the crash log.",
+                    text = "Tap to inspect or copy the debug log.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
+                    color = RelayColors.TextSecondary
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CrashLogDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var reportText by remember { mutableStateOf(CrashLogger.readFullReport()) }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Crash & Debug Log") },
-        text = {
-            SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(340.dp)
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        text = reportText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("StreamRelay Log", reportText))
-                }
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RelayColors.SurfaceLow,
+        dragHandle = { SheetDragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Crash & Debug Log",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RelayColors.TextPrimary
+            )
+            Surface(
+                color = RelayColors.Obsidian,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
             ) {
-                Text("Copy")
+                SelectionContainer {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = reportText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = RelayColors.TextSecondary
+                        )
+                    }
+                }
             }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
                     onClick = {
                         CrashLogger.clear()
                         reportText = CrashLogger.readFullReport()
-                    }
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = RelayColors.SurfaceHigh,
+                        contentColor = RelayColors.TextSecondary
+                    ),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Text("Clear")
                 }
-                TextButton(onClick = onDismiss) {
-                    Text("Close")
+                Button(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("StreamRelay Log", reportText))
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RelayColors.Amber,
+                        contentColor = RelayColors.OnAmber
+                    ),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Copy Log")
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
-    )
+    }
 }

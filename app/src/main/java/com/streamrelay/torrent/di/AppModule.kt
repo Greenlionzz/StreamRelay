@@ -32,7 +32,10 @@ val appModule = module {
             StreamRelayDatabase::class.java,
             StreamRelayDatabase.NAME
         )
-            .addMigrations(StreamRelayDatabase.MIGRATION_1_2)
+            .addMigrations(
+                StreamRelayDatabase.MIGRATION_1_2,
+                StreamRelayDatabase.MIGRATION_2_3
+            )
             .build()
     }
     single { get<StreamRelayDatabase>().torrentTaskDao() }

@@ -138,5 +138,15 @@ data class RssItemEntity(
     val audioUrl: String? = null,
     val summary: String? = null,
     val publishedAt: Long,
-    val isRead: Boolean = false
-)
+    val isRead: Boolean = false,
+    val coverUrl: String? = null,
+    val author: String? = null,
+    val formatTag: String? = null,
+    val bitrateTag: String? = null
+) {
+    val isAbbDetailLink: Boolean
+        get() = !link.isNullOrBlank() && link.contains("/abss/", ignoreCase = true)
+
+    val canTransferDirectly: Boolean
+        get() = !magnetUri.isNullOrBlank() || isAbbDetailLink
+}

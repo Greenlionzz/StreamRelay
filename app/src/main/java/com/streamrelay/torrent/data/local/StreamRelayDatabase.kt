@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RssFeedEntity::class,
         RssItemEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class StreamRelayDatabase : RoomDatabase() {
@@ -104,6 +104,15 @@ abstract class StreamRelayDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_rss_items_feedId` ON `rss_items` (`feedId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_rss_items_publishedAt` ON `rss_items` (`publishedAt`)")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `rss_items` ADD COLUMN `coverUrl` TEXT")
+                db.execSQL("ALTER TABLE `rss_items` ADD COLUMN `author` TEXT")
+                db.execSQL("ALTER TABLE `rss_items` ADD COLUMN `formatTag` TEXT")
+                db.execSQL("ALTER TABLE `rss_items` ADD COLUMN `bitrateTag` TEXT")
             }
         }
     }

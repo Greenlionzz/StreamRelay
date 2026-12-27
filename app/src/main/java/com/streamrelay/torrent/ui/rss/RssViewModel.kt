@@ -3,6 +3,8 @@ package com.streamrelay.torrent.ui.rss
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.streamrelay.torrent.core.rss.RssRepository
+import com.streamrelay.torrent.core.sources.AudiobookBaySource
+import com.streamrelay.torrent.core.sources.SourceResult
 import com.streamrelay.torrent.data.local.AudiobookDao
 import com.streamrelay.torrent.data.local.AudiobookEntity
 import com.streamrelay.torrent.data.local.RssFeedEntity
@@ -18,27 +20,32 @@ data class RssUiState(
     val feeds: List<RssFeedEntity> = emptyList(),
     val items: List<RssItemEntity> = emptyList(),
     val isRefreshing: Boolean = false,
+    val resolvingItemId: String? = null,
     val message: String? = null
 )
 
 class RssViewModel(
     private val rssRepository: RssRepository,
-    private val audiobookDao: AudiobookDao
+    private val audiobookDao: AudiobookDao,
+    private val abbSource: AudiobookBaySource
 ) : ViewModel() {
 
     private val refreshing = MutableStateFlow(false)
+    private val resolvingId = MutableStateFlow<String?>(null)
     private val feedback = MutableStateFlow<String?>(null)
 
     val state: StateFlow<RssUiState> = combine(
         rssRepository.feeds,
         rssRepository.items,
         refreshing,
+        resolvingId,
         feedback
-    ) { feeds, items, isRefreshing, msg ->
+    ) { feeds, items, isRefreshing, resolving, msg ->
         RssUiState(
             feeds = feeds,
             items = items,
             isRefreshing = isRefreshing,
+            resolvingItemId = resolving,
             message = msg
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RssUiState())
@@ -81,12 +88,55 @@ class RssViewModel(
         }
     }
 
+    /** Resolves a direct magnet link (inline or from an ABB `/abss/...` detail page), falling back to search if needed. */
+    fun transferItem(
+        item: RssItemEntity,
+        onMagnetReady: (String) -> Unit,
+        onFallbackSearch: () -> Unit
+    ) {
+        val inline = item.magnetUri
+        if (!inline.isNullOrBlank()) {
+            markRead(item.id)
+            onMagnetReady(inline)
+            return
+        }
+        val detailLink = item.link
+        if (!detailLink.isNullOrBlank() && item.isAbbDetailLink) {
+            resolvingId.value = item.id
+            viewModelScope.launch {
+                runCatching {
+                    abbSource.resolveMagnet(
+                        SourceResult(
+                            sourceId = AudiobookBaySource.ID,
+                            sourceName = "AudioBookBay",
+                            title = item.title,
+                            detailUrl = detailLink,
+                            coverUrl = item.coverUrl
+                        )
+                    )
+                }.onSuccess { magnet ->
+                    resolvingId.value = null
+                    markRead(item.id)
+                    onMagnetReady(magnet)
+                }.onFailure { err ->
+                    resolvingId.value = null
+                    feedback.value = "Direct magnet failed (${err.message ?: "error"}) — searching mirrors"
+                    onFallbackSearch()
+                }
+            }
+            return
+        }
+        onFallbackSearch()
+    }
+
     fun saveToWantToRead(item: RssItemEntity) {
         viewModelScope.launch {
             val inserted = audiobookDao.insertIfAbsent(
                 AudiobookEntity(
                     id = "rss:${item.id}",
                     title = item.title,
+                    author = item.author.orEmpty(),
+                    coverUrl = item.coverUrl,
                     summary = item.summary,
                     shelf = AudiobookEntity.SHELF_WANT_TO_READ,
                     addedAt = System.currentTimeMillis()

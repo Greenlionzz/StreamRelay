@@ -65,11 +65,29 @@ class RssRepository(
                     magnetUri = item.magnetUri,
                     audioUrl = item.audioUrl,
                     summary = item.summary,
-                    publishedAt = item.publishedAt
+                    publishedAt = item.publishedAt,
+                    coverUrl = item.coverUrl,
+                    author = item.author,
+                    formatTag = item.formatTag,
+                    bitrateTag = item.bitrateTag
                 )
             }
             if (entities.isNotEmpty()) {
                 rssDao.insertItems(entities)
+                // Backfill newly parsed poster/metadata fields on previously stored rows without resetting isRead.
+                for (item in entities) {
+                    rssDao.updateItemMetadata(
+                        id = item.id,
+                        link = item.link,
+                        magnetUri = item.magnetUri,
+                        audioUrl = item.audioUrl,
+                        summary = item.summary,
+                        coverUrl = item.coverUrl,
+                        author = item.author,
+                        formatTag = item.formatTag,
+                        bitrateTag = item.bitrateTag
+                    )
+                }
             }
             Result.success(entities.size)
         } catch (t: Throwable) {
