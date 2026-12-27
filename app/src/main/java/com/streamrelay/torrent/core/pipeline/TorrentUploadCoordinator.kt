@@ -1,6 +1,7 @@
 package com.streamrelay.torrent.core.pipeline
 
 import android.util.Log
+import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.telegram.RemoteDocument
 import com.streamrelay.torrent.core.telegram.TelegramClient
 import com.streamrelay.torrent.core.telegram.TelegramLimits
@@ -240,7 +241,7 @@ class TorrentUploadCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Pipeline failed for ${task.id}", e)
+                CrashLogger.error(TAG, "Pipeline failed for ${task.id}", e)
                 setStatus(task.id, TorrentPipelineStatus.FAILED, e.message ?: "Streaming upload failed")
                 TorrentPipelineStatus.FAILED
             } finally {

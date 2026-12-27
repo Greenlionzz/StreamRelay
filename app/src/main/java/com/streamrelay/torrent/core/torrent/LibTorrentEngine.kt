@@ -1,6 +1,6 @@
 package com.streamrelay.torrent.core.torrent
 
-import android.util.Log
+import com.streamrelay.torrent.core.logging.CrashLogger
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +40,7 @@ class LibTorrentEngine : TorrentEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Any()
+    private val snapshotLock = Any()
 
     @Volatile
     private var session: SessionManager? = null
@@ -77,7 +78,7 @@ class LibTorrentEngine : TorrentEngine {
                     return@withContext
                 }
                 val info = TorrentInfo(torrentFile)
-                val infoHashHex = info.infoHash().toHex()
+                val infoHashHex = info.infoHash().toHex().lowercase()
                 val priorities = buildFilePriorities(info.numFiles(), request.selectedFileIndices)
                 handles[request.taskId] = TaskHandle(
                     taskId = request.taskId,
@@ -85,6 +86,7 @@ class LibTorrentEngine : TorrentEngine {
                     saveDir = saveDir,
                     selectedFileIndices = request.selectedFileIndices
                 )
+                CrashLogger.info(TAG, "Starting .torrent task=${request.taskId} hash=$infoHashHex")
                 mgr.download(info, saveDir, null, priorities, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
                 val handle = findHandle(mgr, infoHashHex)
                 if (handle != null && handle.isValid) {
@@ -94,6 +96,7 @@ class LibTorrentEngine : TorrentEngine {
             } else {
                 val magnetUri = request.sourceUri.trim()
                 val hashHex = extractMagnetInfoHash(magnetUri) ?: run {
+                    CrashLogger.error(TAG, "Invalid magnet URI for task=${request.taskId}")
                     stateFlow.value = stateFlow.value.copy(errorMessage = "Invalid magnet URI")
                     return@withContext
                 }
@@ -103,40 +106,48 @@ class LibTorrentEngine : TorrentEngine {
                     saveDir = saveDir,
                     selectedFileIndices = request.selectedFileIndices
                 )
+                CrashLogger.info(TAG, "Starting magnet task=${request.taskId} hash=$hashHex")
                 mgr.download(magnetUri, saveDir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start torrent ${request.taskId}", e)
-            stateFlow.value = stateFlow.value.copy(errorMessage = e.message ?: "Torrent start failed")
+        } catch (t: Throwable) {
+            CrashLogger.error(TAG, "Failed to start torrent ${request.taskId}", t)
+            stateFlow.value = stateFlow.value.copy(errorMessage = t.message ?: "Torrent start failed")
         }
     }
 
     override suspend fun pause(taskId: String) = withContext(Dispatchers.IO) {
-        val handle = getValidHandle(taskId) ?: return@withContext
-        handle.pause()
-        publishSnapshot(taskId, handle)
+        runCatching {
+            val handle = getValidHandle(taskId) ?: return@withContext
+            handle.pause()
+            publishSnapshot(taskId, handle)
+        }.onFailure { CrashLogger.error(TAG, "pause($taskId) failed", it) }
     }
 
     override suspend fun resume(taskId: String) = withContext(Dispatchers.IO) {
-        val handle = getValidHandle(taskId) ?: return@withContext
-        handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
-        handle.resume()
-        publishSnapshot(taskId, handle)
+        runCatching {
+            val handle = getValidHandle(taskId) ?: return@withContext
+            handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+            handle.resume()
+            publishSnapshot(taskId, handle)
+        }.onFailure { CrashLogger.error(TAG, "resume($taskId) failed", it) }
     }
 
     override suspend fun cancel(taskId: String, deleteFiles: Boolean): Unit = withContext(Dispatchers.IO) {
         val task = handles.remove(taskId)
         val mgr = session
-        if (task != null && mgr != null && mgr.isRunning) {
-            val handle = findHandle(mgr, task.infoHash)
-            if (handle != null && handle.isValid) {
-                if (deleteFiles) {
-                    mgr.remove(handle, SessionHandle.DELETE_FILES)
-                } else {
-                    mgr.remove(handle)
+        runCatching {
+            if (task != null && mgr != null && mgr.isRunning) {
+                val handle = findHandle(mgr, task.infoHash)
+                if (handle != null && handle.isValid) {
+                    if (deleteFiles) {
+                        mgr.remove(handle, SessionHandle.DELETE_FILES)
+                    } else {
+                        mgr.remove(handle)
+                    }
                 }
             }
-        }
+        }.onFailure { CrashLogger.error(TAG, "cancel($taskId) failed", it) }
+        CrashLogger.info(TAG, "Cancelled task=$taskId deleteFiles=$deleteFiles")
         states[taskId]?.let { flow ->
             flow.value = flow.value.copy(isCancelled = true, downloadSpeedBytesPerSec = 0L)
         }
@@ -146,7 +157,7 @@ class LibTorrentEngine : TorrentEngine {
         val task = handles[taskId] ?: return@withContext
         task.selectedFileIndices = indices
         val handle = getValidHandle(taskId) ?: return@withContext
-        val info = handle.torrentFile() ?: return@withContext
+        val info = handle.torrentFile()?.takeIf { it.isValid } ?: return@withContext
         handle.prioritizeFiles(buildFilePriorities(info.numFiles(), indices))
         applyStrictSequentialPriorities(handle, indices)
         publishSnapshot(taskId, handle)
@@ -159,7 +170,7 @@ class LibTorrentEngine : TorrentEngine {
         withContext(Dispatchers.IO) {
             val task = handles[taskId] ?: return@withContext null
             val handle = getValidHandle(taskId) ?: return@withContext null
-            val info = handle.torrentFile() ?: return@withContext null
+            val info = handle.torrentFile()?.takeIf { it.isValid } ?: return@withContext null
             val storage = info.files()
             if (fileIndex < 0 || fileIndex >= storage.numFiles()) return@withContext null
             File(task.saveDir, storage.filePath(fileIndex)).absolutePath
@@ -178,6 +189,7 @@ class LibTorrentEngine : TorrentEngine {
         mgr.addListener(alertListener)
         mgr.start(SessionParams(settings))
         session = mgr
+        CrashLogger.info(TAG, "libtorrent4j SessionManager started")
         startProgressPoller(mgr)
         mgr
     }
@@ -186,9 +198,13 @@ class LibTorrentEngine : TorrentEngine {
         scope.launch {
             while (isActive && mgr.isRunning) {
                 for ((taskId, task) in handles) {
-                    val handle = findHandle(mgr, task.infoHash) ?: continue
-                    if (handle.isValid) {
-                        publishSnapshot(taskId, handle)
+                    try {
+                        val handle = findHandle(mgr, task.infoHash) ?: continue
+                        if (handle.isValid) {
+                            publishSnapshot(taskId, handle)
+                        }
+                    } catch (t: Throwable) {
+                        CrashLogger.error(TAG, "Poller error for task=$taskId", t)
                     }
                 }
                 delay(POLL_INTERVAL_MS)
@@ -206,41 +222,55 @@ class LibTorrentEngine : TorrentEngine {
         )
 
         override fun alert(alert: Alert<*>) {
-            when (alert) {
-                is AddTorrentAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
-                    handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
-                    publishSnapshot(taskId, handle)
-                }
-
-                is MetadataReceivedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
-                    val task = handles[taskId] ?: return@handleByInfoHash
-                    val info = handle.torrentFile()
-                    if (info != null && task.selectedFileIndices.isNotEmpty()) {
-                        handle.prioritizeFiles(buildFilePriorities(info.numFiles(), task.selectedFileIndices))
+            try {
+                when (alert) {
+                    is AddTorrentAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
+                        CrashLogger.info(TAG, "AddTorrentAlert task=$taskId")
+                        handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        publishSnapshot(taskId, handle)
                     }
-                    handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
-                    applyStrictSequentialPriorities(handle, task.selectedFileIndices)
-                    publishSnapshot(taskId, handle)
-                }
 
-                is PieceFinishedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
-                    val task = handles[taskId] ?: return@handleByInfoHash
-                    applyStrictSequentialPriorities(handle, task.selectedFileIndices)
-                    publishSnapshot(taskId, handle)
-                }
-
-                is TorrentFinishedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
-                    publishSnapshot(taskId, handle)
-                }
-
-                is TorrentErrorAlert -> handleByInfoHash(alert.handle()) { taskId, _ ->
-                    states[taskId]?.let { flow ->
-                        flow.value = flow.value.copy(
-                            errorMessage = alert.error()?.message ?: "Torrent error",
-                            downloadSpeedBytesPerSec = 0L
+                    is MetadataReceivedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
+                        val task = handles[taskId] ?: return@handleByInfoHash
+                        val info = handle.torrentFile()?.takeIf { it.isValid }
+                        CrashLogger.info(
+                            TAG,
+                            "MetadataReceivedAlert task=$taskId files=${info?.numFiles() ?: 0} pieces=${info?.numPieces() ?: 0}"
                         )
+                        if (info != null && task.selectedFileIndices.isNotEmpty()) {
+                            handle.prioritizeFiles(
+                                buildFilePriorities(info.numFiles(), task.selectedFileIndices)
+                            )
+                        }
+                        handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        applyStrictSequentialPriorities(handle, task.selectedFileIndices)
+                        publishSnapshot(taskId, handle)
+                    }
+
+                    is PieceFinishedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
+                        val task = handles[taskId] ?: return@handleByInfoHash
+                        applyStrictSequentialPriorities(handle, task.selectedFileIndices)
+                        publishSnapshot(taskId, handle)
+                    }
+
+                    is TorrentFinishedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
+                        CrashLogger.info(TAG, "TorrentFinishedAlert task=$taskId")
+                        publishSnapshot(taskId, handle)
+                    }
+
+                    is TorrentErrorAlert -> handleByInfoHash(alert.handle()) { taskId, _ ->
+                        val msg = alert.error()?.message ?: "Torrent error"
+                        CrashLogger.error(TAG, "TorrentErrorAlert task=$taskId: $msg")
+                        states[taskId]?.let { flow ->
+                            flow.value = flow.value.copy(
+                                errorMessage = msg,
+                                downloadSpeedBytesPerSec = 0L
+                            )
+                        }
                     }
                 }
+            } catch (t: Throwable) {
+                CrashLogger.error(TAG, "Error handling alert ${alert.type()}", t)
             }
         }
     }
@@ -256,10 +286,13 @@ class LibTorrentEngine : TorrentEngine {
         block(taskId, handle)
     }
 
-    private fun publishSnapshot(taskId: String, handle: TorrentHandle) {
+    private fun publishSnapshot(taskId: String, handle: TorrentHandle): Unit = synchronized(snapshotLock) {
         val task = handles[taskId] ?: return
-        val status = handle.status()
-        val info = handle.torrentFile()
+        if (!handle.isValid) return
+
+        // QUERY_PIECES is required in libtorrent4j 2.x; without it status.pieces() is empty (size 0).
+        val status = handle.status(TorrentHandle.QUERY_PIECES)
+        val info = handle.torrentFile()?.takeIf { it.isValid }
         val stateFlow = states.getOrPut(taskId) { MutableStateFlow(TorrentState(taskId = taskId)) }
 
         if (info == null) {
@@ -275,6 +308,8 @@ class LibTorrentEngine : TorrentEngine {
 
         val storage = info.files()
         val numFiles = storage.numFiles()
+        if (numFiles <= 0) return
+
         val effectiveSelection = if (task.selectedFileIndices.isEmpty()) {
             (0 until numFiles).toSet()
         } else {
@@ -293,8 +328,12 @@ class LibTorrentEngine : TorrentEngine {
             totalTorrentSize = info.totalSize(),
             files = fileRanges
         )
+
         val pieces = status.pieces()
-        val hasPiece: (Int) -> Boolean = { pieceIdx -> pieces.getBit(pieceIdx) }
+        val pieceCount = pieces.size()
+        val hasPiece: (Int) -> Boolean = { pieceIdx ->
+            pieceIdx in 0 until pieceCount && pieces.getBit(pieceIdx)
+        }
         val contiguousPerFile = tracker.computeContiguousPerFile(hasPiece)
         val downloadedPerFile = tracker.computeDownloadedPerFile(hasPiece)
 
@@ -332,37 +371,42 @@ class LibTorrentEngine : TorrentEngine {
         )
     }
 
-    private fun applyStrictSequentialPriorities(handle: TorrentHandle, selectedIndices: Set<Int>) {
-        val info = handle.torrentFile() ?: return
-        val status = handle.status()
-        val pieces = status.pieces()
-        val storage = info.files()
-        val numFiles = storage.numFiles()
-        val pieceLength = info.pieceLength().toLong()
-        val totalSize = info.totalSize()
-        if (pieceLength <= 0L || totalSize <= 0L) return
+    private fun applyStrictSequentialPriorities(handle: TorrentHandle, selectedIndices: Set<Int>): Unit =
+        synchronized(snapshotLock) {
+            if (!handle.isValid) return
+            val info = handle.torrentFile()?.takeIf { it.isValid } ?: return
+            val status = handle.status(TorrentHandle.QUERY_PIECES)
+            val pieces = status.pieces()
+            val pieceCount = pieces.size()
+            if (pieceCount <= 0) return
 
-        val effectiveSelection = if (selectedIndices.isEmpty()) (0 until numFiles).toSet() else selectedIndices
-        var deadlineMs = 0
-        var assigned = 0
+            val storage = info.files()
+            val numFiles = storage.numFiles()
+            val pieceLength = info.pieceLength().toLong()
+            val totalSize = info.totalSize()
+            if (pieceLength <= 0L || totalSize <= 0L) return
 
-        for (fileIdx in effectiveSelection.sorted()) {
-            if (fileIdx < 0 || fileIdx >= numFiles) continue
-            val start = storage.fileOffset(fileIdx)
-            val end = start + storage.fileSize(fileIdx)
-            if (end <= start) continue
-            val firstPiece = (start / pieceLength).toInt()
-            val lastPiece = ((end - 1L) / pieceLength).toInt()
-            for (piece in firstPiece..lastPiece) {
-                if (!pieces.getBit(piece)) {
-                    handle.setPieceDeadline(piece, deadlineMs)
-                    deadlineMs += DEADLINE_STEP_MS
-                    assigned++
-                    if (assigned >= SEQUENTIAL_WINDOW_PIECES) return
+            val effectiveSelection = if (selectedIndices.isEmpty()) (0 until numFiles).toSet() else selectedIndices
+            var deadlineMs = 0
+            var assigned = 0
+
+            for (fileIdx in effectiveSelection.sorted()) {
+                if (fileIdx < 0 || fileIdx >= numFiles) continue
+                val start = storage.fileOffset(fileIdx)
+                val end = start + storage.fileSize(fileIdx)
+                if (end <= start) continue
+                val firstPiece = (start / pieceLength).toInt().coerceIn(0, pieceCount - 1)
+                val lastPiece = ((end - 1L) / pieceLength).toInt().coerceIn(0, pieceCount - 1)
+                for (piece in firstPiece..lastPiece) {
+                    if (!pieces.getBit(piece)) {
+                        handle.setPieceDeadline(piece, deadlineMs)
+                        deadlineMs += DEADLINE_STEP_MS
+                        assigned++
+                        if (assigned >= SEQUENTIAL_WINDOW_PIECES) return
+                    }
                 }
             }
         }
-    }
 
     private fun buildFilePriorities(numFiles: Int, selected: Set<Int>): Array<Priority> =
         Array(numFiles) { idx ->
@@ -380,9 +424,36 @@ class LibTorrentEngine : TorrentEngine {
     }.getOrNull()
 
     private fun extractMagnetInfoHash(magnetUri: String): String? {
-        val regex = Regex("xt=urn:btih:([A-Fa-f0-9]{40})")
-        return regex.find(magnetUri)?.groupValues?.getOrNull(1)?.lowercase()
+        Regex("xt=urn:btih:([A-Fa-f0-9]{40})").find(magnetUri)?.groupValues?.getOrNull(1)?.let {
+            return it.lowercase()
+        }
+        Regex("xt=urn:btih:([A-Za-z2-7]{32})").find(magnetUri)?.groupValues?.getOrNull(1)?.let {
+            return base32ToHex(it)
+        }
+        return null
     }
+
+    private fun base32ToHex(base32: String): String? = runCatching {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        var buffer = 0
+        var bitsLeft = 0
+        val out = ByteArray(20)
+        var outPos = 0
+        for (ch in base32.uppercase()) {
+            val value = alphabet.indexOf(ch)
+            if (value < 0) return null
+            buffer = (buffer shl 5) or value
+            bitsLeft += 5
+            if (bitsLeft >= 8) {
+                bitsLeft -= 8
+                if (outPos < out.size) {
+                    out[outPos++] = ((buffer shr bitsLeft) and 0xFF).toByte()
+                }
+            }
+        }
+        if (outPos != 20) return null
+        out.joinToString("") { "%02x".format(it) }
+    }.getOrNull()
 
     private companion object {
         const val TAG = "LibTorrentEngine"

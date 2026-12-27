@@ -14,10 +14,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
@@ -28,6 +34,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -57,10 +64,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
@@ -72,7 +83,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun StreamRelayRoot(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val hasUnseenCrash by CrashLogger.hasUnseenCrash.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showCrashLog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.errorBanner) {
         state.errorBanner?.let {
@@ -81,15 +94,28 @@ fun StreamRelayRoot(viewModel: MainViewModel) {
         }
     }
 
+    if (showCrashLog) {
+        CrashLogDialog(
+            onDismiss = {
+                CrashLogger.dismissCrashBanner()
+                showCrashLog = false
+            }
+        )
+    }
+
     if (state.authState is TelegramAuthState.Ready) {
         PipelineHomeScreen(
             state = state,
+            hasUnseenCrash = hasUnseenCrash,
+            onOpenCrashLog = { showCrashLog = true },
             snackbarHostState = snackbarHostState,
             viewModel = viewModel
         )
     } else {
         TelegramLoginScreen(
             state = state,
+            hasUnseenCrash = hasUnseenCrash,
+            onOpenCrashLog = { showCrashLog = true },
             snackbarHostState = snackbarHostState,
             viewModel = viewModel
         )
@@ -100,6 +126,8 @@ fun StreamRelayRoot(viewModel: MainViewModel) {
 @Composable
 private fun TelegramLoginScreen(
     state: MainUiState,
+    hasUnseenCrash: Boolean,
+    onOpenCrashLog: () -> Unit,
     snackbarHostState: SnackbarHostState,
     viewModel: MainViewModel
 ) {
@@ -112,7 +140,16 @@ private fun TelegramLoginScreen(
     var password by remember { mutableStateOf("") }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("StreamRelay — Sign in") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("StreamRelay — Sign in") },
+                actions = {
+                    IconButton(onClick = onOpenCrashLog) {
+                        Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log")
+                    }
+                }
+            )
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
@@ -123,6 +160,9 @@ private fun TelegramLoginScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (hasUnseenCrash) {
+                CrashBannerCard(onClick = onOpenCrashLog)
+            }
             Text(
                 text = "Connect your Telegram account to stream sequential torrent chunks into private channels.",
                 style = MaterialTheme.typography.bodyMedium
@@ -225,6 +265,8 @@ private fun TelegramLoginScreen(
 @Composable
 private fun PipelineHomeScreen(
     state: MainUiState,
+    hasUnseenCrash: Boolean,
+    onOpenCrashLog: () -> Unit,
     snackbarHostState: SnackbarHostState,
     viewModel: MainViewModel
 ) {
@@ -265,6 +307,9 @@ private fun PipelineHomeScreen(
             TopAppBar(
                 title = { Text("StreamRelay") },
                 actions = {
+                    IconButton(onClick = onOpenCrashLog) {
+                        Icon(Icons.Filled.BugReport, contentDescription = "Crash & debug log")
+                    }
                     IconButton(onClick = viewModel::refreshChannels) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh channels")
                     }
@@ -284,25 +329,34 @@ private fun PipelineHomeScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         if (state.tasks.isEmpty()) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding),
-                contentAlignment = Alignment.Center
+                    .padding(padding)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                if (hasUnseenCrash) {
+                    CrashBannerCard(onClick = onOpenCrashLog)
+                }
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "No active torrent streams",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Tap Add Torrent or open a magnet link to begin.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "No active torrent streams",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Tap Add Torrent or open a magnet link to begin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         } else {
@@ -313,6 +367,11 @@ private fun PipelineHomeScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (hasUnseenCrash) {
+                    item(key = "crash_banner") {
+                        CrashBannerCard(onClick = onOpenCrashLog)
+                    }
+                }
                 items(state.tasks, key = { it.id }) { task ->
                     TorrentTaskCard(
                         task = task,
@@ -640,6 +699,95 @@ private fun AddTorrentDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun CrashBannerCard(onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                Icons.Filled.BugReport,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Previous crash recorded",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+                Text(
+                    text = "Tap to inspect or copy the crash log.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashLogDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var reportText by remember { mutableStateOf(CrashLogger.readFullReport()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Crash & Debug Log") },
+        text = {
+            SelectionContainer {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = reportText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("StreamRelay Log", reportText))
+                }
+            ) {
+                Text("Copy")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = {
+                        CrashLogger.clear()
+                        reportText = CrashLogger.readFullReport()
+                    }
+                ) {
+                    Text("Clear")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Close")
+                }
+            }
         }
     )
 }
