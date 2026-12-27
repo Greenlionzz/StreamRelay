@@ -15,3 +15,8 @@
     *** Companion;
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keepclassmembers class com.streamrelay.torrent.core.player.** {
+    *** Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep class org.jsoup.** { *; }

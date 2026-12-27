@@ -11,11 +11,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.core.content.ContextCompat
+import com.streamrelay.torrent.ui.discover.DiscoverViewModel
+import com.streamrelay.torrent.ui.library.LibraryViewModel
+import com.streamrelay.torrent.ui.rss.RssViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModel()
+    private val discoverViewModel: DiscoverViewModel by viewModel()
+    private val libraryViewModel: LibraryViewModel by viewModel()
+    private val rssViewModel: RssViewModel by viewModel()
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -35,7 +41,12 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                StreamRelayRoot(viewModel = viewModel)
+                StreamRelayAppNav(
+                    mainViewModel = viewModel,
+                    discoverViewModel = discoverViewModel,
+                    libraryViewModel = libraryViewModel,
+                    rssViewModel = rssViewModel
+                )
             }
         }
     }

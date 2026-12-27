@@ -11,12 +11,15 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.drinkless.tdlib.Client
@@ -49,6 +52,11 @@ class TdLibTelegramClient(
 
     private val uploadListeners = ConcurrentHashMap<Long, UploadEntry>()
     private val fileIdToMessageId = ConcurrentHashMap<Int, Long>()
+    private val fileUpdateFlow = MutableSharedFlow<TelegramFileInfo>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
 
     private sealed interface UploadUpdate {
         data class Progress(val uploaded: Long, val total: Long) : UploadUpdate
@@ -214,6 +222,67 @@ class TdLibTelegramClient(
         }
     }
 
+    override suspend fun fetchDocuments(
+        chatId: Long,
+        fromMessageId: Long,
+        limit: Int
+    ): TelegramMessagePage {
+        val result = send(
+            TdApi.GetChatHistory(chatId, fromMessageId, 0, limit.coerceIn(1, 100), false)
+        ) as? TdApi.Messages ?: return TelegramMessagePage(emptyList(), 0L)
+        val messages = result.messages ?: emptyArray()
+        val docs = messages.mapNotNull { extractDocument(it) }
+        val nextId = messages.lastOrNull()?.id ?: 0L
+        return TelegramMessagePage(documents = docs, nextFromMessageId = if (messages.isEmpty()) 0L else nextId)
+    }
+
+    override suspend fun resolveFile(remoteFileId: String): TelegramFileInfo? = runCatching {
+        val file = send(TdApi.GetRemoteFile(remoteFileId, null)) as? TdApi.File
+            ?: return@runCatching null
+        file.toTelegramFileInfo()
+    }.getOrElse {
+        runCatching {
+            val file = send(TdApi.GetRemoteFile(remoteFileId, TdApi.FileTypeDocument())) as? TdApi.File
+                ?: return@runCatching null
+            file.toTelegramFileInfo()
+        }.getOrNull()
+    }
+
+    override suspend fun getFileInfo(fileId: Int): TelegramFileInfo? = runCatching {
+        val file = send(TdApi.GetFile(fileId)) as? TdApi.File ?: return null
+        file.toTelegramFileInfo()
+    }.getOrNull()
+
+    override suspend fun requestFileRange(fileId: Int, offset: Long, limit: Long): TelegramFileInfo? =
+        runCatching {
+            val file = send(
+                TdApi.DownloadFile(
+                    fileId,
+                    STREAM_PRIORITY,
+                    offset.coerceAtLeast(0L),
+                    limit.coerceAtLeast(0L),
+                    false
+                )
+            ) as? TdApi.File ?: return null
+            file.toTelegramFileInfo()
+        }.getOrNull()
+
+    override suspend fun readFilePart(fileId: Int, offset: Long, count: Long): ByteArray {
+        val data = send(
+            TdApi.ReadFilePart(fileId, offset.coerceAtLeast(0L), count.coerceAtLeast(0L))
+        ) as? TdApi.Data ?: return ByteArray(0)
+        return data.data ?: ByteArray(0)
+    }
+
+    override suspend fun cancelFileDownload(fileId: Int) {
+        runCatching {
+            send(TdApi.CancelDownloadFile(fileId, false))
+        }
+    }
+
+    override fun fileUpdates(fileId: Int): Flow<TelegramFileInfo> =
+        fileUpdateFlow.filter { it.fileId == fileId }
+
     private fun handleUpdate(obj: TdApi.Object) {
         when (obj) {
             is TdApi.UpdateAuthorizationState -> handleAuthState(obj.authorizationState)
@@ -242,6 +311,7 @@ class TdLibTelegramClient(
 
             is TdApi.UpdateFile -> {
                 val file = obj.file ?: return
+                fileUpdateFlow.tryEmit(file.toTelegramFileInfo())
                 val remote = file.remote ?: return
                 if (!remote.isUploadingActive || remote.uploadedSize <= 0) return
 
@@ -272,7 +342,7 @@ class TdLibTelegramClient(
                     systemLanguageCode = "en"
                     deviceModel = Build.MODEL ?: "Android"
                     systemVersion = Build.VERSION.RELEASE ?: "Android"
-                    applicationVersion = "1.0.5"
+                    applicationVersion = "2.0.0"
                 }
                 client?.send(params) { res ->
                     if (res is TdApi.Error) {
@@ -322,22 +392,55 @@ class TdLibTelegramClient(
             }
         }
 
-    private fun extractDocument(message: TdApi.Message): RemoteDocument? {
-        val content = message.content as? TdApi.MessageDocument ?: return null
-        val doc = content.document
-        return RemoteDocument(
-            chatId = message.chatId,
-            messageId = message.id,
-            remoteFileId = doc.document.remote.id,
-            uniqueFileId = doc.document.remote.uniqueId,
-            fileName = doc.fileName,
-            mimeType = doc.mimeType,
-            sizeBytes = doc.document.size,
-            caption = content.caption?.text.orEmpty()
-        )
+    private fun extractDocument(message: TdApi.Message): RemoteDocument? = when (val content = message.content) {
+        is TdApi.MessageDocument -> {
+            val doc = content.document
+            RemoteDocument(
+                chatId = message.chatId,
+                messageId = message.id,
+                remoteFileId = doc.document.remote.id,
+                uniqueFileId = doc.document.remote.uniqueId,
+                fileName = doc.fileName,
+                mimeType = doc.mimeType,
+                sizeBytes = doc.document.size.takeIf { it > 0L } ?: doc.document.expectedSize,
+                caption = content.caption?.text.orEmpty()
+            )
+        }
+
+        is TdApi.MessageAudio -> {
+            val audio = content.audio
+            val fallbackName = audio.fileName.ifBlank {
+                listOfNotNull(audio.performer.takeIf { it.isNotBlank() }, audio.title.takeIf { it.isNotBlank() })
+                    .joinToString(" - ")
+                    .ifBlank { "audio_${message.id}.mp3" }
+            }
+            RemoteDocument(
+                chatId = message.chatId,
+                messageId = message.id,
+                remoteFileId = audio.audio.remote.id,
+                uniqueFileId = audio.audio.remote.uniqueId,
+                fileName = fallbackName,
+                mimeType = audio.mimeType.ifBlank { "audio/mpeg" },
+                sizeBytes = audio.audio.size.takeIf { it > 0L } ?: audio.audio.expectedSize,
+                caption = content.caption?.text.orEmpty()
+            )
+        }
+
+        else -> null
     }
+
+    private fun TdApi.File.toTelegramFileInfo(): TelegramFileInfo = TelegramFileInfo(
+        fileId = id,
+        size = size,
+        expectedSize = expectedSize,
+        localPath = local?.path.orEmpty(),
+        isDownloadingCompleted = local?.isDownloadingCompleted == true,
+        downloadOffset = local?.downloadOffset ?: 0L,
+        downloadedPrefixSize = local?.downloadedPrefixSize ?: 0L
+    )
 
     private companion object {
         const val TAG = "TdLibTelegramClient"
+        const val STREAM_PRIORITY = 32
     }
 }

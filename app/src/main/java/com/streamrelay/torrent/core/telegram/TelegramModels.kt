@@ -53,3 +53,36 @@ sealed interface TelegramUploadEvent {
     data class Progress(val transferredBytes: Long, val totalBytes: Long) : TelegramUploadEvent
     data class Completed(val document: RemoteDocument) : TelegramUploadEvent
 }
+
+data class TelegramFileInfo(
+    val fileId: Int,
+    val size: Long,
+    val expectedSize: Long,
+    val localPath: String,
+    val isDownloadingCompleted: Boolean,
+    val downloadOffset: Long,
+    val downloadedPrefixSize: Long
+) {
+    val effectiveSize: Long
+        get() = if (size > 0L) size else expectedSize
+
+    fun hasRange(offset: Long, length: Long): Boolean {
+        if (length <= 0L) return true
+        if (isDownloadingCompleted) return true
+        val availableEnd = downloadOffset + downloadedPrefixSize
+        return offset >= downloadOffset && offset + length <= availableEnd
+    }
+
+    fun availableBytesFrom(offset: Long): Long {
+        if (isDownloadingCompleted) return (effectiveSize - offset).coerceAtLeast(0L)
+        if (offset < downloadOffset) return 0L
+        val availableEnd = downloadOffset + downloadedPrefixSize
+        return (availableEnd - offset).coerceAtLeast(0L)
+    }
+}
+
+data class TelegramMessagePage(
+    val documents: List<RemoteDocument>,
+    val nextFromMessageId: Long
+)
+

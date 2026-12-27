@@ -1,7 +1,14 @@
 package com.streamrelay.torrent.di
 
 import androidx.room.Room
+import com.streamrelay.torrent.core.discover.DiscoverRepository
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
+import com.streamrelay.torrent.core.player.ChannelLibrarySync
+import com.streamrelay.torrent.core.player.PlayerController
+import com.streamrelay.torrent.core.rss.RssRepository
+import com.streamrelay.torrent.core.sources.AudiobookBaySource
+import com.streamrelay.torrent.core.sources.ExttoSource
+import com.streamrelay.torrent.core.sources.SourceSearchManager
 import com.streamrelay.torrent.core.telegram.TdLibTelegramClient
 import com.streamrelay.torrent.core.telegram.TelegramClient
 import com.streamrelay.torrent.core.telegram.TelegramLimits
@@ -10,6 +17,9 @@ import com.streamrelay.torrent.core.torrent.TorrentEngine
 import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.StreamRelayDatabase
 import com.streamrelay.torrent.ui.MainViewModel
+import com.streamrelay.torrent.ui.discover.DiscoverViewModel
+import com.streamrelay.torrent.ui.library.LibraryViewModel
+import com.streamrelay.torrent.ui.rss.RssViewModel
 import java.io.File
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModelOf
@@ -21,10 +31,15 @@ val appModule = module {
             androidContext(),
             StreamRelayDatabase::class.java,
             StreamRelayDatabase.NAME
-        ).build()
+        )
+            .addMigrations(StreamRelayDatabase.MIGRATION_1_2)
+            .build()
     }
     single { get<StreamRelayDatabase>().torrentTaskDao() }
     single { get<StreamRelayDatabase>().channelDao() }
+    single { get<StreamRelayDatabase>().audiobookDao() }
+    single { get<StreamRelayDatabase>().bookmarkDao() }
+    single { get<StreamRelayDatabase>().rssDao() }
     single { AppPreferences(androidContext()) }
 
     single<TelegramClient> { TdLibTelegramClient(androidContext()) }
@@ -41,5 +56,16 @@ val appModule = module {
         )
     }
 
+    single { ChannelLibrarySync(telegramClient = get(), audiobookDao = get()) }
+    single { PlayerController(context = androidContext(), audiobookDao = get()) }
+    single { DiscoverRepository() }
+    single { AudiobookBaySource() }
+    single { ExttoSource() }
+    single { SourceSearchManager(abbSource = get(), exttoSource = get(), appPreferences = get()) }
+    single { RssRepository(rssDao = get()) }
+
     viewModelOf(::MainViewModel)
+    viewModelOf(::DiscoverViewModel)
+    viewModelOf(::LibraryViewModel)
+    viewModelOf(::RssViewModel)
 }

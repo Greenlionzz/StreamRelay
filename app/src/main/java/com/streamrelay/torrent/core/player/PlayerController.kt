@@ -1,0 +1,313 @@
+package com.streamrelay.torrent.core.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.streamrelay.torrent.data.local.AudiobookDao
+import com.streamrelay.torrent.data.local.AudiobookEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class PlayerState(
+    val currentBookId: String? = null,
+    val currentBookTitle: String = "",
+    val currentBookAuthor: String = "",
+    val currentCoverUrl: String? = null,
+    val currentTrackIndex: Int = 0,
+    val trackCount: Int = 0,
+    val currentTrackTitle: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
+    val sleepTimerRemainingMs: Long = 0L,
+    val errorMessage: String? = null
+) {
+    val hasActiveItem: Boolean get() = currentBookId != null
+}
+
+/**
+ * UI-facing wrapper around Media3 [MediaController] connected to [AudiobookPlaybackService].
+ */
+class PlayerController(
+    private val context: Context,
+    private val audiobookDao: AudiobookDao
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var tickerJob: Job? = null
+    private var sleepEndMs: Long = 0L
+
+    private val _state = MutableStateFlow(PlayerState())
+    val state: StateFlow<PlayerState> = _state.asStateFlow()
+
+    init {
+        connect()
+    }
+
+    private fun connect() {
+        if (controllerFuture != null) return
+        val token = SessionToken(context, ComponentName(context, AudiobookPlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching { future.get() }.onSuccess { mc ->
+                    controller = mc
+                    mc.addListener(playerListener)
+                    syncFromController(mc)
+                    fetchSleepTimer(mc)
+                    startTicker()
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
+
+    fun playBook(book: AudiobookEntity, trackIndex: Int? = null, positionMs: Long? = null) {
+        val tracks = AudioTrackCodec.decode(book.tracksJson)
+        if (tracks.isEmpty()) {
+            _state.update { it.copy(errorMessage = "No audio tracks found yet. Try Sync Channel.") }
+            return
+        }
+
+        val startTrackIdx = (trackIndex ?: book.currentTrackIndex).coerceIn(0, tracks.lastIndex)
+        val startPosMs = (positionMs ?: book.positionMs).coerceAtLeast(0L)
+
+        scope.launch(Dispatchers.IO) {
+            audiobookDao.updateProgress(
+                id = book.id,
+                trackIndex = startTrackIdx,
+                positionMs = startPosMs,
+                durationMs = book.durationMs,
+                lastPlayedAt = System.currentTimeMillis(),
+                shelf = AudiobookEntity.SHELF_NOW_PLAYING
+            )
+        }
+
+        val mediaItems = tracks.mapIndexed { idx, track ->
+            val extras = Bundle().apply {
+                putString(AudiobookPlaybackService.EXTRA_BOOK_ID, book.id)
+                putString(AudiobookPlaybackService.EXTRA_BOOK_TITLE, book.title)
+                putString(AudiobookPlaybackService.EXTRA_BOOK_AUTHOR, book.author)
+                putString(AudiobookPlaybackService.EXTRA_COVER_URL, book.coverUrl)
+                putInt(AudiobookPlaybackService.EXTRA_TRACK_INDEX, idx)
+                putInt(AudiobookPlaybackService.EXTRA_TRACK_COUNT, tracks.size)
+            }
+            val metadata = MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(book.author.ifBlank { book.title })
+                .setAlbumTitle(book.title)
+                .apply {
+                    book.coverUrl?.takeIf { it.isNotBlank() }?.let {
+                        setArtworkUri(Uri.parse(it))
+                    }
+                }
+                .setExtras(extras)
+                .build()
+
+            MediaItem.Builder()
+                .setMediaId("${book.id}:${track.fileIndex}")
+                .setUri(track.toStreamUri(book.id))
+                .setMimeType(track.mimeType)
+                .setMediaMetadata(metadata)
+                .build()
+        }
+
+        withController { mc ->
+            mc.sendCustomCommand(
+                SessionCommand(AudiobookPlaybackService.CMD_INVALIDATE_BOOK, Bundle.EMPTY),
+                Bundle().apply { putString(AudiobookPlaybackService.EXTRA_BOOK_ID, book.id) }
+            )
+            mc.setMediaItems(mediaItems, startTrackIdx, startPosMs)
+            mc.setPlaybackSpeed(book.playbackSpeed.coerceIn(0.75f, 2.5f))
+            mc.prepare()
+            mc.play()
+            syncFromController(mc)
+        }
+    }
+
+    fun togglePlayPause() = withController { mc ->
+        if (mc.isPlaying) mc.pause() else mc.play()
+    }
+
+    fun pause() = withController { mc -> mc.pause() }
+
+    fun seekTo(positionMs: Long) = withController { mc ->
+        mc.seekTo(positionMs.coerceAtLeast(0L))
+        syncFromController(mc)
+    }
+
+    fun skipBy(deltaMs: Long) = withController { mc ->
+        val dur = mc.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
+        val next = (mc.currentPosition + deltaMs).coerceIn(0L, dur)
+        mc.seekTo(next)
+        syncFromController(mc)
+    }
+
+    fun nextTrack() = withController { mc ->
+        if (mc.hasNextMediaItem()) mc.seekToNextMediaItem()
+    }
+
+    fun previousTrack() = withController { mc ->
+        if (mc.currentPosition > 5_000L || !mc.hasPreviousMediaItem()) {
+            mc.seekTo(0L)
+        } else {
+            mc.seekToPreviousMediaItem()
+        }
+    }
+
+    fun setSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.75f, 2.5f)
+        val bookId = _state.value.currentBookId
+        withController { mc ->
+            mc.setPlaybackSpeed(clamped)
+            syncFromController(mc)
+        }
+        if (bookId != null) {
+            scope.launch(Dispatchers.IO) {
+                audiobookDao.updateSpeed(bookId, clamped)
+            }
+        }
+    }
+
+    fun setSleepTimer(minutes: Int) = withController { mc ->
+        val future = mc.sendCustomCommand(
+            SessionCommand(AudiobookPlaybackService.CMD_SET_SLEEP_TIMER, Bundle.EMPTY),
+            Bundle().apply { putInt(AudiobookPlaybackService.EXTRA_SLEEP_MINUTES, minutes) }
+        )
+        future.addListener(
+            {
+                runCatching { future.get() }.onSuccess { res ->
+                    sleepEndMs = res.extras.getLong(AudiobookPlaybackService.EXTRA_SLEEP_END_MS, 0L)
+                    updateSleepRemaining()
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
+
+    fun clearError() {
+        _state.update { it.copy(errorMessage = null) }
+    }
+
+    fun release() {
+        tickerJob?.cancel()
+        controller?.removeListener(playerListener)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        controller = null
+    }
+
+    private fun withController(action: (MediaController) -> Unit) {
+        val mc = controller
+        if (mc != null) {
+            action(mc)
+        } else {
+            connect()
+            controllerFuture?.addListener(
+                { controller?.let(action) },
+                ContextCompat.getMainExecutor(context)
+            )
+        }
+    }
+
+    private fun fetchSleepTimer(mc: MediaController) {
+        val future = mc.sendCustomCommand(
+            SessionCommand(AudiobookPlaybackService.CMD_GET_SLEEP_END, Bundle.EMPTY),
+            Bundle.EMPTY
+        )
+        future.addListener(
+            {
+                runCatching { future.get() }.onSuccess { res ->
+                    sleepEndMs = res.extras.getLong(AudiobookPlaybackService.EXTRA_SLEEP_END_MS, 0L)
+                    updateSleepRemaining()
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
+
+    private fun startTicker() {
+        if (tickerJob?.isActive == true) return
+        tickerJob = scope.launch {
+            while (isActive) {
+                controller?.let { syncFromController(it) }
+                updateSleepRemaining()
+                delay(500L)
+            }
+        }
+    }
+
+    private fun updateSleepRemaining() {
+        val rem = if (sleepEndMs > 0L) (sleepEndMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
+        if (rem == 0L && sleepEndMs > 0L) sleepEndMs = 0L
+        if (_state.value.sleepTimerRemainingMs != rem) {
+            _state.update { it.copy(sleepTimerRemainingMs = rem) }
+        }
+    }
+
+    private fun syncFromController(mc: MediaController) {
+        val item = mc.currentMediaItem
+        val extras = item?.mediaMetadata?.extras
+        val duration = mc.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        _state.update { current ->
+            current.copy(
+                currentBookId = extras?.getString(AudiobookPlaybackService.EXTRA_BOOK_ID),
+                currentBookTitle = extras?.getString(AudiobookPlaybackService.EXTRA_BOOK_TITLE)
+                    ?: item?.mediaMetadata?.albumTitle?.toString().orEmpty(),
+                currentBookAuthor = extras?.getString(AudiobookPlaybackService.EXTRA_BOOK_AUTHOR)
+                    ?: item?.mediaMetadata?.artist?.toString().orEmpty(),
+                currentCoverUrl = extras?.getString(AudiobookPlaybackService.EXTRA_COVER_URL),
+                currentTrackIndex = extras?.getInt(AudiobookPlaybackService.EXTRA_TRACK_INDEX, mc.currentMediaItemIndex)
+                    ?: mc.currentMediaItemIndex,
+                trackCount = extras?.getInt(AudiobookPlaybackService.EXTRA_TRACK_COUNT, mc.mediaItemCount)
+                    ?: mc.mediaItemCount,
+                currentTrackTitle = item?.mediaMetadata?.title?.toString().orEmpty(),
+                positionMs = mc.currentPosition.coerceAtLeast(0L),
+                durationMs = duration,
+                isPlaying = mc.isPlaying,
+                isBuffering = mc.playbackState == Player.STATE_BUFFERING,
+                playbackSpeed = mc.playbackParameters.speed
+            )
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            controller?.let { syncFromController(it) }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    errorMessage = error.localizedMessage ?: "Playback failed"
+                )
+            }
+        }
+    }
+}

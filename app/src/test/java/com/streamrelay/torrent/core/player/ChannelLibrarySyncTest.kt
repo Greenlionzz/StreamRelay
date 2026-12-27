@@ -1,0 +1,149 @@
+package com.streamrelay.torrent.core.player
+
+import com.streamrelay.torrent.core.pipeline.ChunkManifest
+import com.streamrelay.torrent.core.pipeline.ChunkManifestCodec
+import com.streamrelay.torrent.core.telegram.RemoteDocument
+import com.streamrelay.torrent.core.telegram.StorageChannel
+import com.streamrelay.torrent.core.telegram.TelegramAuthState
+import com.streamrelay.torrent.core.telegram.TelegramClient
+import com.streamrelay.torrent.core.telegram.TelegramCredentials
+import com.streamrelay.torrent.core.telegram.TelegramLimits
+import com.streamrelay.torrent.core.telegram.TelegramMessagePage
+import com.streamrelay.torrent.core.telegram.TelegramUploadEvent
+import com.streamrelay.torrent.data.local.AudiobookDao
+import com.streamrelay.torrent.data.local.AudiobookEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+
+class ChannelLibrarySyncTest {
+
+    @Test
+    fun `groups sr1 chunks into ordered tracks, indexes standalone audio, preserves user metadata`() = runBlocking {
+        val m0 = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "t1", fileIndex = 0, fileName = "Book_Part1.m4b", fileSizeBytes = 200L, chunkCount = 2, chunkIndex = 0, chunkOffset = 0L, chunkSize = 100L, infoHash = "abc")
+        )
+        val m1 = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "t1", fileIndex = 0, fileName = "Book_Part1.m4b", fileSizeBytes = 200L, chunkCount = 2, chunkIndex = 1, chunkOffset = 100L, chunkSize = 100L, infoHash = "abc")
+        )
+        val nonAudio = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "t2", fileIndex = 0, fileName = "movie.mkv", fileSizeBytes = 500L, chunkCount = 1, chunkIndex = 0, chunkOffset = 0L, chunkSize = 500L)
+        )
+
+        val docs = listOf(
+            RemoteDocument(-100L, 1L, "rf_m1", "u1", "chunk1.bin", "application/octet-stream", 100L, m1),
+            RemoteDocument(-100L, 2L, "rf_m0", "u2", "chunk0.bin", "application/octet-stream", 100L, m0),
+            RemoteDocument(-100L, 3L, "rf_vid", "u3", "movie.mkv", "video/x-matroska", 500L, nonAudio),
+            RemoteDocument(-100L, 4L, "rf_mp3", "u4", "Short_Story.mp3", "audio/mpeg", 300L, "")
+        )
+
+        val dao = FakeAudiobookDao()
+        // Pre-seed user shelf + cover + position for task t1
+        dao.upsert(
+            AudiobookEntity(
+                id = "task:t1",
+                title = "My Dune Edition",
+                author = "Frank Herbert",
+                coverUrl = "https://example.com/dune.jpg",
+                shelf = AudiobookEntity.SHELF_NOW_PLAYING,
+                taskId = "t1",
+                positionMs = 45_000L,
+                addedAt = 1L
+            )
+        )
+
+        val sync = ChannelLibrarySync(
+            telegramClient = FakeHistoryTelegramClient(docs),
+            audiobookDao = dao,
+            clock = { 100L }
+        )
+
+        val res = sync.syncChannel(-100L)
+        assertEquals(1, res.discoveredBooks) // Short_Story.mp3
+        assertEquals(1, res.updatedBooks)    // task:t1
+
+        val book1 = dao.byId("task:t1")
+        assertNotNull(book1)
+        assertEquals("My Dune Edition", book1!!.title)
+        assertEquals("Frank Herbert", book1.author)
+        assertEquals("https://example.com/dune.jpg", book1.coverUrl)
+        assertEquals(AudiobookEntity.SHELF_NOW_PLAYING, book1.shelf)
+        assertEquals(45_000L, book1.positionMs)
+
+        val tracks = AudioTrackCodec.decode(book1.tracksJson)
+        assertEquals(1, tracks.size)
+        assertEquals(listOf(0, 1), tracks[0].chunks.map { it.chunkIndex })
+
+        val standalone = dao.byId("msg:-100:4")
+        assertNotNull(standalone)
+        assertEquals("Short Story", standalone!!.title)
+        assertEquals(AudiobookEntity.SHELF_CHANNEL, standalone.shelf)
+    }
+
+    private class FakeHistoryTelegramClient(private val docs: List<RemoteDocument>) : TelegramClient {
+        override val authState: StateFlow<TelegramAuthState> = MutableStateFlow(TelegramAuthState.Ready)
+        override suspend fun start(credentials: TelegramCredentials) = Unit
+        override suspend fun submitPhoneNumber(phone: String) = Unit
+        override suspend fun submitCode(code: String) = Unit
+        override suspend fun submitPassword(password: String) = Unit
+        override suspend fun logout() = Unit
+        override suspend fun getLimits(): TelegramLimits = TelegramLimits.REGULAR
+        override suspend fun listPrivateChannels(): List<StorageChannel> = emptyList()
+        override suspend fun createPrivateChannel(title: String): StorageChannel = StorageChannel(1L, title)
+        override fun uploadDocument(chatId: Long, localPath: String, fileName: String, mimeType: String, caption: String): Flow<TelegramUploadEvent> = emptyFlow()
+        override suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument? = null
+        override suspend fun deleteMessages(chatId: Long, messageIds: List<Long>) = Unit
+        override suspend fun fetchDocuments(chatId: Long, fromMessageId: Long, limit: Int): TelegramMessagePage =
+            if (fromMessageId == 0L) TelegramMessagePage(docs, 0L) else TelegramMessagePage(emptyList(), 0L)
+    }
+
+    private class FakeAudiobookDao : AudiobookDao {
+        private val map = MutableStateFlow<Map<String, AudiobookEntity>>(emptyMap())
+
+        override suspend fun upsert(book: AudiobookEntity) {
+            map.value = map.value + (book.id to book)
+        }
+
+        override suspend fun insertIfAbsent(book: AudiobookEntity): Long {
+            if (book.id in map.value) return -1L
+            upsert(book)
+            return 1L
+        }
+
+        override suspend fun byId(id: String): AudiobookEntity? = map.value[id]
+        override suspend fun byTaskId(taskId: String): AudiobookEntity? = map.value.values.firstOrNull { it.taskId == taskId }
+        override fun observeAll(): Flow<List<AudiobookEntity>> = map.map { it.values.toList() }
+        override fun observeByShelf(shelf: String): Flow<List<AudiobookEntity>> =
+            map.map { m -> m.values.filter { it.shelf == shelf } }
+
+        override suspend fun updateShelf(id: String, shelf: String, finishedAt: Long?) {
+            map.value[id]?.let { upsert(it.copy(shelf = shelf, finishedAt = finishedAt)) }
+        }
+
+        override suspend fun updateProgress(id: String, trackIndex: Int, positionMs: Long, durationMs: Long, lastPlayedAt: Long, shelf: String) {
+            map.value[id]?.let {
+                upsert(it.copy(currentTrackIndex = trackIndex, positionMs = positionMs, durationMs = durationMs, lastPlayedAt = lastPlayedAt, shelf = shelf))
+            }
+        }
+
+        override suspend fun updateSpeed(id: String, speed: Float) {
+            map.value[id]?.let { upsert(it.copy(playbackSpeed = speed)) }
+        }
+
+        override suspend fun updateTracks(id: String, tracksJson: String, totalSizeBytes: Long, chatId: Long, infoHash: String?) {
+            map.value[id]?.let {
+                upsert(it.copy(tracksJson = tracksJson, totalSizeBytes = totalSizeBytes, sourceChatId = chatId, infoHash = infoHash ?: it.infoHash))
+            }
+        }
+
+        override suspend fun deleteById(id: String) {
+            map.value = map.value - id
+        }
+    }
+}

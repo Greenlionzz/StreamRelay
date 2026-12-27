@@ -12,11 +12,14 @@ import com.streamrelay.torrent.core.telegram.TelegramClient
 import com.streamrelay.torrent.core.telegram.TelegramCredentials
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.data.local.AppPreferences
+import com.streamrelay.torrent.data.local.AudiobookDao
+import com.streamrelay.torrent.data.local.AudiobookEntity
 import com.streamrelay.torrent.data.local.ChannelDao
 import com.streamrelay.torrent.data.local.ChannelEntity
 import com.streamrelay.torrent.data.local.TorrentTaskDao
 import com.streamrelay.torrent.data.local.TorrentTaskEntity
 import com.streamrelay.torrent.data.local.UserPrefs
+import com.streamrelay.torrent.ui.discover.PendingTransferDraft
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +50,7 @@ class MainViewModel(
     private val coordinator: TorrentUploadCoordinator,
     private val torrentTaskDao: TorrentTaskDao,
     private val channelDao: ChannelDao,
+    private val audiobookDao: AudiobookDao,
     private val appPreferences: AppPreferences
 ) : AndroidViewModel(app) {
 
@@ -191,18 +195,33 @@ class MainViewModel(
         appPreferences.saveDefaultChat(created.chatId)
     }
 
+    fun selectDefaultChat(chatId: Long) = viewModelScope.launch {
+        appPreferences.saveDefaultChat(chatId)
+    }
+
+    fun saveSources(
+        abbBaseUrl: String,
+        abbEnabled: Boolean,
+        exttoBaseUrl: String,
+        exttoEnabled: Boolean,
+        discoverCountry: String
+    ) = viewModelScope.launch {
+        appPreferences.saveSources(abbBaseUrl, abbEnabled, exttoBaseUrl, exttoEnabled, discoverCountry)
+    }
+
     fun addTorrent(
         sourceUri: String,
         isTorrentFile: Boolean,
         targetChatId: Long,
         thresholdPercent: Int,
         chunkSizeMb: Int,
-        deleteChunksAfterUpload: Boolean
+        deleteChunksAfterUpload: Boolean,
+        linkedBook: PendingTransferDraft? = null
     ) = viewModelScope.launch {
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
         val saveDir = File(app.cacheDir, "torrents/$id").apply { mkdirs() }
-        val displayName = if (isTorrentFile) {
+        val displayName = linkedBook?.title?.takeIf { it.isNotBlank() } ?: if (isTorrentFile) {
             File(sourceUri).name.ifBlank { "Torrent" }
         } else {
             Regex("dn=([^&]+)").find(sourceUri)?.groupValues?.getOrNull(1)
@@ -228,6 +247,24 @@ class MainViewModel(
             updatedAt = now
         )
         torrentTaskDao.upsert(task)
+
+        if (linkedBook != null) {
+            audiobookDao.upsert(
+                AudiobookEntity(
+                    id = "task:$id",
+                    title = linkedBook.title.ifBlank { displayName },
+                    author = linkedBook.author,
+                    coverUrl = linkedBook.coverUrl,
+                    summary = linkedBook.summary,
+                    genre = linkedBook.genre,
+                    shelf = AudiobookEntity.SHELF_WANT_TO_READ,
+                    sourceChatId = targetChatId,
+                    taskId = id,
+                    addedAt = now
+                )
+            )
+        }
+
         TorrentPipelineService.start(app, id)
     }
 

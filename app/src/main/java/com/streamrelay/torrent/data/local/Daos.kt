@@ -105,3 +105,120 @@ interface ChannelDao {
     @Query("DELETE FROM channels")
     suspend fun clear()
 }
+
+@Dao
+interface AudiobookDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(book: AudiobookEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(book: AudiobookEntity): Long
+
+    @Query("SELECT * FROM audiobooks WHERE id = :id")
+    suspend fun byId(id: String): AudiobookEntity?
+
+    @Query("SELECT * FROM audiobooks WHERE taskId = :taskId LIMIT 1")
+    suspend fun byTaskId(taskId: String): AudiobookEntity?
+
+    @Query("SELECT * FROM audiobooks ORDER BY COALESCE(lastPlayedAt, addedAt) DESC")
+    fun observeAll(): Flow<List<AudiobookEntity>>
+
+    @Query(
+        """SELECT * FROM audiobooks
+           WHERE shelf = :shelf
+           ORDER BY COALESCE(lastPlayedAt, finishedAt, addedAt) DESC"""
+    )
+    fun observeByShelf(shelf: String): Flow<List<AudiobookEntity>>
+
+    @Query("UPDATE audiobooks SET shelf = :shelf, finishedAt = :finishedAt WHERE id = :id")
+    suspend fun updateShelf(id: String, shelf: String, finishedAt: Long?)
+
+    @Query(
+        """UPDATE audiobooks
+           SET currentTrackIndex = :trackIndex,
+               positionMs = :positionMs,
+               durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END,
+               lastPlayedAt = :lastPlayedAt,
+               shelf = :shelf,
+               finishedAt = CASE WHEN :shelf = 'FINISHED' THEN :lastPlayedAt ELSE finishedAt END
+           WHERE id = :id"""
+    )
+    suspend fun updateProgress(
+        id: String,
+        trackIndex: Int,
+        positionMs: Long,
+        durationMs: Long,
+        lastPlayedAt: Long,
+        shelf: String
+    )
+
+    @Query("UPDATE audiobooks SET playbackSpeed = :speed WHERE id = :id")
+    suspend fun updateSpeed(id: String, speed: Float)
+
+    @Query(
+        """UPDATE audiobooks
+           SET tracksJson = :tracksJson,
+               totalSizeBytes = :totalSizeBytes,
+               sourceChatId = :chatId,
+               infoHash = COALESCE(:infoHash, infoHash)
+           WHERE id = :id"""
+    )
+    suspend fun updateTracks(
+        id: String,
+        tracksJson: String,
+        totalSizeBytes: Long,
+        chatId: Long,
+        infoHash: String?
+    )
+
+    @Query("DELETE FROM audiobooks WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface BookmarkDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(bookmark: BookmarkEntity)
+
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE audiobookId = :audiobookId ORDER BY trackIndex ASC, positionMs ASC")
+    fun observeForBook(audiobookId: String): Flow<List<BookmarkEntity>>
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface RssDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFeed(feed: RssFeedEntity)
+
+    @Query("SELECT * FROM rss_feeds ORDER BY addedAt DESC")
+    fun observeFeeds(): Flow<List<RssFeedEntity>>
+
+    @Query("SELECT * FROM rss_feeds ORDER BY addedAt DESC")
+    suspend fun getFeeds(): List<RssFeedEntity>
+
+    @Query("SELECT * FROM rss_feeds WHERE id = :id")
+    suspend fun feedById(id: String): RssFeedEntity?
+
+    @Query("UPDATE rss_feeds SET title = :title, lastFetchedAt = :fetchedAt, lastError = :error WHERE id = :id")
+    suspend fun updateFeedStatus(id: String, title: String, fetchedAt: Long, error: String?)
+
+    @Query("UPDATE rss_feeds SET lastError = :error, lastFetchedAt = :fetchedAt WHERE id = :id")
+    suspend fun updateFeedError(id: String, error: String, fetchedAt: Long)
+
+    @Query("DELETE FROM rss_feeds WHERE id = :id")
+    suspend fun deleteFeed(id: String)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertItems(items: List<RssItemEntity>)
+
+    @Query("SELECT * FROM rss_items ORDER BY publishedAt DESC LIMIT 300")
+    fun observeAllItems(): Flow<List<RssItemEntity>>
+
+    @Query("UPDATE rss_items SET isRead = 1 WHERE id = :id")
+    suspend fun markRead(id: String)
+}

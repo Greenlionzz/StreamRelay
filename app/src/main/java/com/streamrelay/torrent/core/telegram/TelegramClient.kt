@@ -27,4 +27,18 @@ interface TelegramClient {
 
     suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument?
     suspend fun deleteMessages(chatId: Long, messageIds: List<Long>)
+
+    suspend fun fetchDocuments(
+        chatId: Long,
+        fromMessageId: Long = 0L,
+        limit: Int = 100
+    ): TelegramMessagePage = TelegramMessagePage(emptyList(), 0L)
+
+    suspend fun resolveFile(remoteFileId: String): TelegramFileInfo? = null
+    suspend fun getFileInfo(fileId: Int): TelegramFileInfo? = null
+    suspend fun requestFileRange(fileId: Int, offset: Long, limit: Long): TelegramFileInfo? = null
+    suspend fun readFilePart(fileId: Int, offset: Long, count: Long): ByteArray = ByteArray(0)
+    suspend fun cancelFileDownload(fileId: Int) = Unit
+    fun fileUpdates(fileId: Int): Flow<TelegramFileInfo> = kotlinx.coroutines.flow.emptyFlow()
 }
+

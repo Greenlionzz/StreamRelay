@@ -1,0 +1,106 @@
+package com.streamrelay.torrent.core.player
+
+import com.streamrelay.torrent.core.telegram.RemoteDocument
+import com.streamrelay.torrent.core.telegram.StorageChannel
+import com.streamrelay.torrent.core.telegram.TelegramAuthState
+import com.streamrelay.torrent.core.telegram.TelegramClient
+import com.streamrelay.torrent.core.telegram.TelegramCredentials
+import com.streamrelay.torrent.core.telegram.TelegramFileInfo
+import com.streamrelay.torrent.core.telegram.TelegramLimits
+import com.streamrelay.torrent.core.telegram.TelegramUploadEvent
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class TelegramChunkDataSourceTest {
+
+    @Test
+    fun `reads seamlessly across chunk boundaries, seeks, and uses block cache`() = runBlocking {
+        val chunk0Bytes = ByteArray(100) { it.toByte() }
+        val chunk1Bytes = ByteArray(100) { (100 + it).toByte() }
+        val full = chunk0Bytes + chunk1Bytes
+
+        val fakeClient = FakeStreamingTelegramClient(
+            mapOf(
+                "rf0" to (1 to chunk0Bytes),
+                "rf1" to (2 to chunk1Bytes)
+            )
+        )
+        val reader = TelegramChunkByteReader(
+            telegramClient = fakeClient,
+            chunks = listOf(
+                AudioChunk(0, "rf0", 10L, 0L, 100L),
+                AudioChunk(1, "rf1", 11L, 100L, 100L)
+            ),
+            declaredTotalSize = 200L,
+            readAheadBytes = 64L,
+            blockSize = 64,
+            maxCachedBlocks = 4
+        )
+
+        // Cross chunk boundary [80, 120)
+        val cross = reader.read(80L, 40)
+        assertArrayEquals(full.copyOfRange(80, 120), cross)
+
+        // Seek into second chunk [150, 175)
+        val sought = reader.read(150L, 25)
+        assertArrayEquals(full.copyOfRange(150, 175), sought)
+
+        // Read again inside already-cached block of chunk 1 -> must not trigger extra readFilePart
+        val beforeCalls = fakeClient.readCalls
+        val cached = reader.read(155L, 10)
+        assertArrayEquals(full.copyOfRange(155, 165), cached)
+        assertEquals(beforeCalls, fakeClient.readCalls)
+
+        // EOF handling
+        val eof = reader.read(200L, 10)
+        assertEquals(0, eof.size)
+        reader.close()
+    }
+
+    private class FakeStreamingTelegramClient(
+        private val files: Map<String, Pair<Int, ByteArray>>
+    ) : TelegramClient {
+        private val byId = files.values.associate { it.first to it.second }
+        var readCalls = 0
+
+        override val authState: StateFlow<TelegramAuthState> = MutableStateFlow(TelegramAuthState.Ready)
+        override suspend fun start(credentials: TelegramCredentials) = Unit
+        override suspend fun submitPhoneNumber(phone: String) = Unit
+        override suspend fun submitCode(code: String) = Unit
+        override suspend fun submitPassword(password: String) = Unit
+        override suspend fun logout() = Unit
+        override suspend fun getLimits(): TelegramLimits = TelegramLimits.REGULAR
+        override suspend fun listPrivateChannels(): List<StorageChannel> = emptyList()
+        override suspend fun createPrivateChannel(title: String): StorageChannel = StorageChannel(1L, title)
+        override fun uploadDocument(chatId: Long, localPath: String, fileName: String, mimeType: String, caption: String): Flow<TelegramUploadEvent> = emptyFlow()
+        override suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument? = null
+        override suspend fun deleteMessages(chatId: Long, messageIds: List<Long>) = Unit
+
+        override suspend fun resolveFile(remoteFileId: String): TelegramFileInfo? {
+            val (id, data) = files[remoteFileId] ?: return null
+            return TelegramFileInfo(id, data.size.toLong(), data.size.toLong(), "", true, 0L, data.size.toLong())
+        }
+
+        override suspend fun getFileInfo(fileId: Int): TelegramFileInfo? {
+            val data = byId[fileId] ?: return null
+            return TelegramFileInfo(fileId, data.size.toLong(), data.size.toLong(), "", true, 0L, data.size.toLong())
+        }
+
+        override suspend fun requestFileRange(fileId: Int, offset: Long, limit: Long): TelegramFileInfo? =
+            getFileInfo(fileId)
+
+        override suspend fun readFilePart(fileId: Int, offset: Long, count: Long): ByteArray {
+            readCalls++
+            val data = byId[fileId] ?: return ByteArray(0)
+            val start = offset.toInt().coerceIn(0, data.size)
+            val end = (start + count.toInt()).coerceIn(start, data.size)
+            return data.copyOfRange(start, end)
+        }
+    }
+}

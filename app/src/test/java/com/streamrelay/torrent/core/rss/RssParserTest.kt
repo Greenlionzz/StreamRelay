@@ -1,0 +1,77 @@
+package com.streamrelay.torrent.core.rss
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RssParserTest {
+
+    @Test
+    fun `parses rss 2_0 items with inline magnets, enclosures, and html summary`() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0">
+              <channel>
+                <title>Audiobook Picks</title>
+                <item>
+                  <title>Dune (Unabridged)</title>
+                  <guid>item-1</guid>
+                  <link>https://example.com/dune</link>
+                  <description><![CDATA[<p>Classic sci-fi. magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=Dune</p>]]></description>
+                  <pubDate>Mon, 20 Dec 2026 10:00:00 +0000</pubDate>
+                </item>
+                <item>
+                  <title>Public Domain Essay</title>
+                  <guid>item-2</guid>
+                  <enclosure url="https://example.com/essay.mp3" type="audio/mpeg" length="12345" />
+                  <description><![CDATA[<b>Free</b> audio recording.]]></description>
+                  <pubDate>Tue, 21 Dec 2026 12:00:00 +0000</pubDate>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val feed = RssParser.parse("https://example.com/rss.xml", xml)
+        assertEquals("Audiobook Picks", feed.title)
+        assertEquals(2, feed.items.size)
+
+        val dune = feed.items[0]
+        assertEquals("Dune (Unabridged)", dune.title)
+        assertNotNull(dune.magnetUri)
+        assertTrue(dune.magnetUri!!.contains("0123456789abcdef"))
+        assertTrue(dune.summary!!.contains("Classic sci-fi."))
+
+        val essay = feed.items[1]
+        assertEquals("https://example.com/essay.mp3", essay.audioUrl)
+        assertEquals("Free audio recording.", essay.summary)
+    }
+
+    @Test
+    fun `parses atom entries with magnet link and iso 8601 date`() {
+        val atom = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Atom Books</title>
+              <entry>
+                <id>tag:example.com,2026:1</id>
+                <title>Foundation</title>
+                <link rel="enclosure" href="magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&amp;dn=Foundation" />
+                <updated>2026-12-22T08:30:00Z</updated>
+                <summary><![CDATA[<em>Asimov</em> classic.]]></summary>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val feed = RssParser.parse("https://example.com/atom.xml", atom)
+        assertEquals("Atom Books", feed.title)
+        assertEquals(1, feed.items.size)
+        assertEquals("Foundation", feed.items[0].title)
+        assertEquals(
+            "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=Foundation",
+            feed.items[0].magnetUri
+        )
+        assertEquals("Asimov classic.", feed.items[0].summary)
+        assertTrue(feed.items[0].publishedAt > 0L)
+    }
+}

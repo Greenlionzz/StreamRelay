@@ -124,7 +124,7 @@ fun StreamRelayRoot(viewModel: MainViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TelegramLoginScreen(
+internal fun TelegramLoginScreen(
     state: MainUiState,
     hasUnseenCrash: Boolean,
     onOpenCrashLog: () -> Unit,
@@ -389,7 +389,7 @@ private fun PipelineHomeScreen(
 }
 
 @Composable
-private fun TorrentTaskCard(
+internal fun TorrentTaskCard(
     task: TorrentTaskEntity,
     live: PipelineProgress?,
     onPause: () -> Unit,
@@ -540,7 +540,7 @@ private fun TorrentTaskCard(
 }
 
 @Composable
-private fun AddTorrentDialog(
+internal fun AddTorrentDialog(
     initialSourceUri: String,
     initialIsTorrentFile: Boolean,
     channels: List<ChannelEntity>,
@@ -717,7 +717,7 @@ private fun AddTorrentDialog(
 }
 
 @Composable
-private fun CrashBannerCard(onClick: () -> Unit) {
+internal fun CrashBannerCard(onClick: () -> Unit) {
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -752,7 +752,7 @@ private fun CrashBannerCard(onClick: () -> Unit) {
 }
 
 @Composable
-private fun CrashLogDialog(onDismiss: () -> Unit) {
+internal fun CrashLogDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var reportText by remember { mutableStateOf(CrashLogger.readFullReport()) }
 

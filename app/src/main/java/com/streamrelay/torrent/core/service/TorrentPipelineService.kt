@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
+import com.streamrelay.torrent.core.player.ChannelLibrarySync
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.data.local.TorrentTaskDao
 import com.streamrelay.torrent.ui.ByteFormat
@@ -41,6 +42,7 @@ class TorrentPipelineService : LifecycleService() {
 
     private val coordinator: TorrentUploadCoordinator by inject()
     private val torrentTaskDao: TorrentTaskDao by inject()
+    private val channelLibrarySync: ChannelLibrarySync by inject()
 
     // Dedicated scope so stopSelf() / onDestroy() never cancels an in-flight pause() or cancel().
     private val controlScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -156,6 +158,13 @@ class TorrentPipelineService : LifecycleService() {
                 activeJobs.remove(taskId)
                 if (finalStatus == TorrentPipelineStatus.COMPLETED) {
                     postFinishedNotification(taskId, finalName, "Upload completed")
+                    val chatId = runCatching { torrentTaskDao.byId(taskId)?.targetChatId }.getOrNull()
+                    if (chatId != null) {
+                        controlScope.launch {
+                            runCatching { channelLibrarySync.syncChannel(chatId, maxMessages = 100) }
+                                .onFailure { CrashLogger.error(TAG, "Auto-sync after upload failed", it) }
+                        }
+                    }
                 } else if (finalStatus == TorrentPipelineStatus.FAILED) {
                     val err = coordinator.progress.value[taskId]?.errorMessage ?: "Upload failed"
                     postFinishedNotification(taskId, finalName, err)

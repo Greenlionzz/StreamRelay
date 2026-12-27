@@ -1,0 +1,96 @@
+package com.streamrelay.torrent.core.sources
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SourceParserTest {
+
+    @Test
+    fun `audiobookbay parses search cards and builds magnet from detail page`() = runBlocking {
+        val searchHtml = """
+            <html><body>
+              <div class="post">
+                <div class="postTitle">
+                  <h2><a href="/abss/dune-frank-herbert/" rel="bookmark">Dune - Frank Herbert</a></h2>
+                </div>
+                <div class="postInfo">Category: Sci-Fi</div>
+                <div class="postContent">
+                  <img src="/covers/dune.jpg" />
+                  <p>Format: M4B · File Size: 650.5 MBs</p>
+                </div>
+              </div>
+              <div class="post">
+                <div class="postTitle">
+                  <h2><a href="/abss/project-hail-mary/" rel="bookmark">Project Hail Mary</a></h2>
+                </div>
+                <div class="postContent">
+                  <p>Format: MP3 File Size: 420 MB</p>
+                </div>
+              </div>
+            </body></html>
+        """.trimIndent()
+
+        val detailHtml = """
+            <html><body>
+              <table>
+                <tr><td>Info Hash:</td><td>0123456789ABCDEF0123456789abcdef01234567</td></tr>
+                <tr><td>Tracker:</td><td>udp://tracker.opentrackr.org:1337/announce</td></tr>
+                <tr><td>Tracker:</td><td>udp://open.stealth.si:80/announce</td></tr>
+              </table>
+            </body></html>
+        """.trimIndent()
+
+        val source = AudiobookBaySource { url ->
+            if (url.contains("?s=")) searchHtml else detailHtml
+        }
+        val results = source.search("https://audiobookbay.lu", "Dune")
+        assertEquals(2, results.size)
+        assertEquals("Dune - Frank Herbert", results[0].title)
+        assertEquals("https://audiobookbay.lu/abss/dune-frank-herbert/", results[0].detailUrl)
+        assertEquals("https://audiobookbay.lu/covers/dune.jpg", results[0].coverUrl)
+        assertEquals("420 MB", results[1].sizeText)
+
+        val magnet = source.resolveMagnet(results[0])
+        assertTrue(magnet.startsWith("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"))
+        assertTrue(magnet.contains("dn=Dune"))
+        assertTrue(magnet.contains("tracker.opentrackr.org"))
+        assertTrue(magnet.contains("open.stealth.si"))
+    }
+
+    @Test
+    fun `extto parses search results with inline magnet links`() = runBlocking {
+        val html = """
+            <html><body>
+              <table>
+                <tr>
+                  <td><a href="/post-detail/dune-audiobook-123/" class="torrent-title-link"><b>Dune Audiobook Unabridged M4B</b></a></td>
+                  <td><a class="dwn-btn search-magnet-btn" rel="nofollow" href="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Dune">Magnet</a></td>
+                  <td>680 MB</td>
+                  <td class="seeders">42</td>
+                </tr>
+              </table>
+            </body></html>
+        """.trimIndent()
+
+        val source = ExttoSource { html }
+        val results = source.search("https://extto.org", "Dune")
+        assertEquals(1, results.size)
+        assertEquals("Dune Audiobook Unabridged M4B", results[0].title)
+        assertEquals("https://extto.org/post-detail/dune-audiobook-123/", results[0].detailUrl)
+        assertNotNull(results[0].magnetUri)
+        assertTrue(results[0].magnetUri!!.startsWith("magnet:?xt=urn:btih:aaa"))
+        assertEquals("680 MB", results[0].sizeText)
+        assertEquals(42, results[0].seeders)
+    }
+
+    @Test
+    fun `token overlap ranking favors closer matches`() {
+        val query = SourceHttp.tokenize("Project Hail Mary Andy Weir")
+        val exact = SourceHttp.scoreMatch(query, "Project Hail Mary - Andy Weir (M4B)")
+        val partial = SourceHttp.scoreMatch(query, "The Martian - Andy Weir")
+        assertTrue("Expected exact ($exact) > partial ($partial)", exact > partial)
+    }
+}
