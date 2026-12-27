@@ -489,11 +489,9 @@ fun StreamRelayAppNav(
                             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                             title = {
                                 Text(
-                                    buildAnnotatedString {
-                                        withStyle(SpanStyle(color = RelayColors.TextPrimary)) { append("Stream") }
-                                        withStyle(SpanStyle(color = RelayColors.Amber)) { append("Relay") }
-                                    },
-                                    style = MaterialTheme.typography.titleLarge
+                                    text = currentTab.label,
+                                    color = RelayColors.TextPrimary,
+                                    style = MaterialTheme.typography.headlineSmall
                                 )
                             },
                             actions = { topActions() }

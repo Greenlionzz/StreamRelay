@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.dp
 /** Hairline edge that is brighter at the top, like light catching a pane of glass. */
 val GlassBorder = BorderStroke(
     width = 1.dp,
-    brush = Brush.verticalGradient(listOf(Color(0x38FFFFFF), Color(0x0DFFFFFF)))
+    brush = Brush.verticalGradient(listOf(Color(0x24FFFFFF), Color(0x0AFFFFFF)))
 )
 
 /** Obsidian base with soft colour glows, so translucent surfaces have something to tint. */
@@ -29,7 +29,7 @@ fun Modifier.glassBackground(): Modifier = this
                 center = center
             )
         }
-        glow(Color(0x4DF5A623), 0.05f, 0.05f, 0.45f)
-        glow(Color(0x3838BDF8), 1.0f, 0.42f, 0.5f)
-        glow(Color(0x3D8B5CF6), 0.1f, 0.95f, 0.5f)
+        glow(Color(0x1FF5A623), 0.05f, 0.0f, 0.4f)
+        glow(Color(0x1F3B82F6), 1.0f, 0.35f, 0.5f)
+        glow(Color(0x1A6366F1), 0.1f, 1.0f, 0.45f)
     }

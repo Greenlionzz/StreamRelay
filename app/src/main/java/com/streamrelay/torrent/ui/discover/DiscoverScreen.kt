@@ -1,6 +1,5 @@
 package com.streamrelay.torrent.ui.discover
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -52,8 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -156,7 +155,10 @@ fun DiscoverScreen(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                 containerColor = RelayColors.SurfaceCard,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
             )
             FilledTonalIconButton(
                 onClick = onRefresh,
@@ -228,24 +230,96 @@ fun DiscoverScreen(
             else -> {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 156.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    val showFeatured = state.selectedGenreLabel == "Top Charts" && state.query.isBlank()
+                    if (showFeatured) {
+                        item(key = "featured", span = { GridItemSpan(maxLineSpan) }) {
+                            val top = state.books.first()
+                            FeaturedBookCard(book = top, onClick = { onBookClick(top) })
+                        }
+                    }
+                    item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
                         RelaySectionHeader(
-                            title = if (state.selectedGenreLabel == "Top Charts" && state.query.isBlank()) {
-                                "Trending Audiobooks"
-                            } else {
-                                state.selectedGenreLabel
-                            },
+                            title = if (showFeatured) "Trending Audiobooks" else state.selectedGenreLabel,
                             trailing = "${state.books.size} titles"
                         )
                     }
-                    items(state.books, key = { it.id }) { book ->
+                    items(if (showFeatured) state.books.drop(1) else state.books, key = { it.id }) { book ->
                         DiscoverBookCard(book = book, onClick = { onBookClick(book) })
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Store titles carry subtitles and "(Unabridged)"; grids show the main title only. */
+private fun shortTitle(title: String): String =
+    title.substringBefore(": ").substringBefore(" (").trim().ifBlank { title }
+
+@Composable
+private fun FeaturedBookCard(
+    book: DiscoverBook,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = RelayColors.SurfaceCard,
+        border = GlassBorder,
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CoverImage(
+                url = book.coverUrl,
+                contentDescription = book.title,
+                cornerRadius = 16.dp,
+                iconSize = 36.dp,
+                modifier = Modifier.size(136.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "#1 TRENDING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RelayColors.Amber
+                )
+                Text(
+                    text = shortTitle(book.title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = RelayColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOfNotNull(book.author, book.genre)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RelayColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                book.summary?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RelayColors.TextTertiary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -257,77 +331,42 @@ private fun DiscoverBookCard(
     book: DiscoverBook,
     onClick: () -> Unit
 ) {
-    Surface(
-        color = RelayColors.SurfaceCard,
-        border = GlassBorder,
-        shape = RoundedCornerShape(20.dp),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        CoverImage(
+            url = book.coverUrl,
+            contentDescription = book.title,
+            cornerRadius = 14.dp,
+            iconSize = 36.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .shadow(10.dp, RoundedCornerShape(14.dp))
+        )
         Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(RelayColors.SurfaceCard)
-            ) {
-                CoverImage(
-                    url = book.coverUrl,
-                    contentDescription = book.title,
-                    cornerRadius = 14.dp,
-                    iconSize = 36.dp,
-                    modifier = Modifier.fillMaxSize()
-                )
-                // Subtle bottom gradient vignette so genre badge always reads crisply
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color(0xAA0B0C10))
-                            )
-                        )
-                )
-                book.genre?.takeIf { it.isNotBlank() }?.let { genre ->
-                    RelayBadgePill(
-                        text = genre,
-                        containerColor = Color(0xB80B0C10),
-                        contentColor = RelayColors.TextPrimary,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(8.dp)
-                    )
-                }
-            }
-            Column(
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
+            Text(
+                text = shortTitle(book.title),
+                style = MaterialTheme.typography.titleSmall,
+                color = RelayColors.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (book.author.isNotBlank()) {
                 Text(
-                    text = book.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = RelayColors.TextPrimary,
-                    minLines = 2,
-                    maxLines = 2,
+                    text = book.author,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RelayColors.TextTertiary,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (book.author.isNotBlank()) {
-                    Text(
-                        text = book.author,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RelayColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
         }
     }
