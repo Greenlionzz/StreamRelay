@@ -550,12 +550,19 @@ class LibTorrentEngine(
                     }
 
                     is SaveResumeDataAlert -> {
-                        val hex = alert.handle().infoHash().toHex().lowercase()
-                        val params = alert.params()
+                        val h = alert.handle()
+                        if (!h.isValid) return
+                        val hex = h.infoHash().toHex().lowercase()
+                        // Serialize synchronously on the alert thread: alert.params() wraps native
+                        // C++ memory owned by the alert and becomes invalid once alert() returns.
+                        val data = runCatching {
+                            AddTorrentParams.writeResumeDataBuf(alert.params())
+                        }.onFailure {
+                            CrashLogger.error(TAG, "Failed serializing resume data for $hex", it)
+                        }.getOrNull() ?: return
                         scope.launch {
                             runCatching {
                                 val out = resumeFileFor(hex) ?: return@runCatching
-                                val data = AddTorrentParams.writeResumeDataBuf(params)
                                 val tmp = File(out.parentFile, "${out.name}.tmp")
                                 tmp.writeBytes(data)
                                 tmp.renameTo(out)

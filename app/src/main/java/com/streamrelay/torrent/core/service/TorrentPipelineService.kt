@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -46,6 +48,7 @@ class TorrentPipelineService : LifecycleService() {
 
     // Dedicated scope so stopSelf() / onDestroy() never cancels an in-flight pause() or cancel().
     private val controlScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val pendingControlOps = AtomicInteger(0)
     private var notificationJob: Job? = null
@@ -241,13 +244,15 @@ class TorrentPipelineService : LifecycleService() {
     }
 
     private fun stopIfIdle() {
-        if (activeJobs.isEmpty() && pendingControlOps.get() == 0) {
-            notificationJob?.cancel()
-            notificationJob = null
-            releaseLocks()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            notificationManager.cancel(NOTIFICATION_ID)
-            stopSelf()
+        mainHandler.post {
+            if (activeJobs.isEmpty() && pendingControlOps.get() == 0) {
+                notificationJob?.cancel()
+                notificationJob = null
+                releaseLocks()
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                runCatching { notificationManager.cancel(NOTIFICATION_ID) }
+                stopSelf()
+            }
         }
     }
 
@@ -379,12 +384,14 @@ class TorrentPipelineService : LifecycleService() {
         }
 
         fun pause(context: Context, taskId: String) {
-            context.startService(
-                Intent(context, TorrentPipelineService::class.java).apply {
-                    action = ACTION_PAUSE
-                    putExtra(EXTRA_TASK_ID, taskId)
-                }
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, TorrentPipelineService::class.java).apply {
+                        action = ACTION_PAUSE
+                        putExtra(EXTRA_TASK_ID, taskId)
+                    }
+                )
+            }.onFailure { CrashLogger.error(TAG, "Failed to dispatch ACTION_PAUSE for $taskId", it) }
         }
 
         fun resume(context: Context, taskId: String) {
@@ -398,13 +405,15 @@ class TorrentPipelineService : LifecycleService() {
         }
 
         fun cancel(context: Context, taskId: String, deleteFiles: Boolean = true) {
-            context.startService(
-                Intent(context, TorrentPipelineService::class.java).apply {
-                    action = ACTION_CANCEL
-                    putExtra(EXTRA_TASK_ID, taskId)
-                    putExtra(EXTRA_DELETE_FILES, deleteFiles)
-                }
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, TorrentPipelineService::class.java).apply {
+                        action = ACTION_CANCEL
+                        putExtra(EXTRA_TASK_ID, taskId)
+                        putExtra(EXTRA_DELETE_FILES, deleteFiles)
+                    }
+                )
+            }.onFailure { CrashLogger.error(TAG, "Failed to dispatch ACTION_CANCEL for $taskId", it) }
         }
     }
 }
