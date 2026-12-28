@@ -1323,12 +1323,10 @@ private fun PlayerControlTogglePill(
 ) {
     val bg = if (active) RelayColors.AmberSoft else Color(0x99202028)
     val fg = if (active) RelayColors.AmberBright else RelayColors.TextSecondary
-    val border = if (active) BorderStroke(1.dp, RelayColors.Amber.copy(alpha = 0.38f)) else GlassBorder
     val interaction = remember { MutableInteractionSource() }
     Surface(
         color = bg,
         contentColor = fg,
-        border = border,
         shape = CircleShape,
         modifier = Modifier
             .pressFeedback(interaction, pressedScale = 0.96f)
@@ -1526,11 +1524,9 @@ private fun PanelTabPill(
 ) {
     val bg = if (selected) RelayColors.AmberSoft else Color(0x66202028)
     val fg = if (selected) RelayColors.AmberBright else RelayColors.TextSecondary
-    val border = if (selected) BorderStroke(1.dp, RelayColors.Amber.copy(alpha = 0.35f)) else GlassBorder
     Surface(
         color = bg,
         contentColor = fg,
-        border = border,
         shape = CircleShape,
         modifier = Modifier
             .clip(CircleShape)

@@ -6,8 +6,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-/** Subtle hairline border matching the dark pill and card chrome in the reference UI. */
-val GlassBorder = BorderStroke(width = 1.dp, color = Color(0x12FFFFFF))
+/** Borders disabled — surfaces separate strictly by tonal fill steps. */
+val GlassBorder = BorderStroke(width = 0.dp, color = Color.Transparent)
 
 /** Flat deep carbon background — atmospheric glows are strictly scoped to hero/player art. */
 fun Modifier.glassBackground(): Modifier = this.background(RelayColors.Obsidian)

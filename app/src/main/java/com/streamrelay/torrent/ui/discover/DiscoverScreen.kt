@@ -296,7 +296,6 @@ fun DiscoverScreen(
                 Spacer(Modifier.width(8.dp))
                 Surface(
                     color = RelayColors.AmberSoft,
-                    border = BorderStroke(1.dp, RelayColors.Amber.copy(alpha = 0.3f)),
                     shape = CircleShape
                 ) {
                     Row(
@@ -528,8 +527,7 @@ private fun FeaturedTodayBanner(
                 book.genre?.takeIf { it.isNotBlank() }?.let { genre ->
                     Surface(
                         color = Color(0x55121216),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, Color(0x22D4AF6A))
+                        shape = CircleShape
                     ) {
                         Text(
                             text = genre.uppercase(),

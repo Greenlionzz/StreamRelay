@@ -80,8 +80,8 @@ private val StreamRelayColorScheme = darkColorScheme(
     onError = Color(0xFF2A0909),
     errorContainer = RelayColors.CoralSoft,
     onErrorContainer = RelayColors.Coral,
-    outline = Color(0x14FFFFFF),
-    outlineVariant = Color(0x0DFFFFFF),
+    outline = Color.Transparent,
+    outlineVariant = Color.Transparent,
     scrim = Color(0xA6000000)
 )
 

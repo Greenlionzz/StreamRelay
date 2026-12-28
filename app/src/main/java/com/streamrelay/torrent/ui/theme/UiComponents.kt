@@ -118,16 +118,10 @@ fun RelayPillChip(
         animationSpec = tween(durationMillis = RelayMotion.StateMs, easing = RelayMotion.EaseOut),
         label = "chip_fg"
     )
-    val border = if (selected) {
-        androidx.compose.foundation.BorderStroke(1.dp, selectedContent.copy(alpha = 0.35f))
-    } else {
-        GlassBorder
-    }
     Surface(
         color = bg,
         contentColor = fg,
         shape = CircleShape,
-        border = border,
         modifier = modifier
             .pressFeedback(interactionSource, pressedScale = 0.96f)
             .clip(CircleShape)
