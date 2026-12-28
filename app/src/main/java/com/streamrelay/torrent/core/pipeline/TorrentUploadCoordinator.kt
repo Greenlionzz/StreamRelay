@@ -433,11 +433,18 @@ class TorrentUploadCoordinator(
                 earlyExitStatus?.let { return@coroutineScope it }
 
                 setStatus(task.id, TorrentPipelineStatus.FINALIZING, null)
-                if (task.deleteChunksAfterUpload) {
-                    chunkDir.deleteRecursively()
-                    torrentEngine.cancel(task.id, deleteFiles = true)
-                    File(task.saveDir).deleteRecursively()
+                // Once every chunk is safely uploaded to Telegram, always remove the local copy
+                // and temporary chunk/torrent artifacts from app cache.
+                chunkDir.deleteRecursively()
+                torrentEngine.cancel(task.id, deleteFiles = true)
+                File(task.saveDir).deleteRecursively()
+                if (task.isTorrentFile) {
+                    val sourceFile = File(task.sourceUri)
+                    if (sourceFile.parentFile?.name == "imported_torrents") {
+                        sourceFile.delete()
+                    }
                 }
+                CrashLogger.info(TAG, "Cleaned up local cache for completed task=${task.id}")
                 completeTask(task)
             } catch (e: CancellationException) {
                 throw e
