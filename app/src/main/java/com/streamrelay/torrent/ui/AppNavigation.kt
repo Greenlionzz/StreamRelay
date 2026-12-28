@@ -346,6 +346,7 @@ fun StreamRelayAppNav(
                         onSetSleepTimer = libraryViewModel::setSleepTimer,
                         onMoveShelf = libraryViewModel::moveShelf,
                         onDeleteBook = libraryViewModel::deleteBook,
+                        onDeleteBookFromChannel = libraryViewModel::deleteBookFromChannel,
                         onAddBookmark = libraryViewModel::addBookmark,
                         onJumpToBookmark = { mark ->
                             libraryViewModel.jumpToBookmark(mark)

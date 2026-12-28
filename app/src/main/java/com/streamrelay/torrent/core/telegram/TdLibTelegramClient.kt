@@ -216,10 +216,15 @@ class TdLibTelegramClient(
     override suspend fun deleteMessages(chatId: Long, messageIds: List<Long>) {
         if (messageIds.isEmpty()) return
         runCatching {
-            send(TdApi.DeleteMessages(chatId, messageIds.toLongArray(), true))
+            deleteMessagesOrThrow(chatId, messageIds)
         }.onFailure {
             CrashLogger.error(TAG, "deleteMessages failed for chatId=$chatId", it)
         }
+    }
+
+    override suspend fun deleteMessagesOrThrow(chatId: Long, messageIds: List<Long>) {
+        if (messageIds.isEmpty()) return
+        send(TdApi.DeleteMessages(chatId, messageIds.toLongArray(), true))
     }
 
     override suspend fun fetchDocuments(

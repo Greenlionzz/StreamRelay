@@ -110,6 +110,7 @@ fun LibraryScreen(
     onSetSleepTimer: (Int) -> Unit,
     onMoveShelf: (String, String) -> Unit,
     onDeleteBook: (String) -> Unit,
+    onDeleteBookFromChannel: (AudiobookEntity) -> Unit,
     onAddBookmark: (String, String) -> Unit,
     onJumpToBookmark: (BookmarkEntity) -> Unit,
     onDeleteBookmark: (String) -> Unit,
@@ -119,6 +120,15 @@ fun LibraryScreen(
     onConsumeMessage: () -> Unit
 ) {
     var showBookmarkSheet by remember { mutableStateOf(false) }
+    var bookPendingDelete by remember { mutableStateOf<AudiobookEntity?>(null) }
+
+    val requestDelete: (AudiobookEntity) -> Unit = { book ->
+        if (book.hasPlayableAudio || !book.taskId.isNullOrBlank()) {
+            bookPendingDelete = book
+        } else {
+            onDeleteBook(book.id)
+        }
+    }
 
     LaunchedEffect(state.statusMessage, state.playerState.errorMessage) {
         val msg = state.statusMessage ?: state.playerState.errorMessage
@@ -136,6 +146,22 @@ fun LibraryScreen(
                 showBookmarkSheet = false
                 onAddBookmark(label, note)
             }
+        )
+    }
+
+    bookPendingDelete?.let { target ->
+        DeleteBookSheet(
+            book = target,
+            isBusy = state.isSyncing,
+            onDeleteFromChannelAndLibrary = {
+                bookPendingDelete = null
+                onDeleteBookFromChannel(target)
+            },
+            onRemoveFromLibraryOnly = {
+                bookPendingDelete = null
+                onDeleteBook(target.id)
+            },
+            onDismiss = { bookPendingDelete = null }
         )
     }
 
@@ -310,7 +336,7 @@ fun LibraryScreen(
                                 onPlay = { onPlayBook(book, null, null) },
                                 onFindMagnet = { onFindMagnet(book) },
                                 onMarkFinished = { onMoveShelf(book.id, AudiobookEntity.SHELF_FINISHED) },
-                                onDelete = { onDeleteBook(book.id) }
+                                onDelete = { requestDelete(book) }
                             )
                         }
                     }
@@ -326,7 +352,7 @@ fun LibraryScreen(
                     onPlay = { onPlayBook(it, null, null) },
                     onFindMagnet = onFindMagnet,
                     onMarkFinished = { onMoveShelf(it.id, AudiobookEntity.SHELF_FINISHED) },
-                    onDelete = { onDeleteBook(it.id) }
+                    onDelete = requestDelete
                 )
             }
 
@@ -340,7 +366,7 @@ fun LibraryScreen(
                     onPlay = { onPlayBook(it, null, null) },
                     onFindMagnet = onFindMagnet,
                     onMarkFinished = { onMoveShelf(it.id, AudiobookEntity.SHELF_FINISHED) },
-                    onDelete = { onDeleteBook(it.id) }
+                    onDelete = requestDelete
                 )
             }
 
@@ -352,7 +378,7 @@ fun LibraryScreen(
                     onPlay = { onPlayBook(it, 0, 0L) },
                     onFindMagnet = onFindMagnet,
                     onMarkFinished = null,
-                    onDelete = { onDeleteBook(it.id) }
+                    onDelete = requestDelete
                 )
             }
 
@@ -1017,6 +1043,80 @@ private fun AddBookmarkSheet(
                 Text("Save Bookmark")
             }
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun DeleteBookSheet(
+    book: AudiobookEntity,
+    isBusy: Boolean,
+    onDeleteFromChannelAndLibrary: () -> Unit,
+    onRemoveFromLibraryOnly: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val partCount = remember(book.tracksJson) {
+        AudioTrackCodec.decode(book.tracksJson).sumOf { it.chunks.size }
+    }
+    val subtitle = when {
+        partCount > 1 -> "This will permanently delete all $partCount uploaded parts from your Telegram channel (including any leftover duplicate chunks for this upload)."
+        partCount == 1 -> "This will permanently delete the uploaded file from your Telegram channel."
+        else -> "This will delete all uploaded messages matching this book from your Telegram channel."
+    }
+
+    RelayBottomSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Delete \"${book.title}\"?",
+                style = MaterialTheme.typography.titleLarge,
+                color = RelayColors.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = RelayColors.TextSecondary
+            )
+            Button(
+                enabled = !isBusy,
+                onClick = onDeleteFromChannelAndLibrary,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RelayColors.Coral,
+                    contentColor = Color(0xFF280505)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (partCount > 1) "Delete All $partCount Parts & Remove" else "Delete from Channel & Remove"
+                )
+            }
+            FilledTonalButton(
+                enabled = !isBusy,
+                onClick = onRemoveFromLibraryOnly,
+                shape = CircleShape,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = RelayColors.SurfaceHigh,
+                    contentColor = RelayColors.TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+            ) {
+                Text("Remove from Library Only")
+            }
+            Spacer(Modifier.height(6.dp))
         }
     }
 }

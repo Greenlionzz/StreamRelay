@@ -124,7 +124,65 @@ class ChannelLibrarySyncTest {
         assertEquals(listOf(30L, 50L, 40L), chunks.map { it.sizeBytes })
     }
 
+    @Test
+    fun `deleteBookFromChannel deletes all track chunks plus orphaned taskId messages and removes local book`() = runBlocking {
+        val m0 = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "del1", fileIndex = 0, fileName = "Book.m4b", fileSizeBytes = 200L, chunkCount = 2, chunkIndex = 0, chunkOffset = 0L, chunkSize = 100L)
+        )
+        val m1 = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "del1", fileIndex = 0, fileName = "Book.m4b", fileSizeBytes = 200L, chunkCount = 2, chunkIndex = 1, chunkOffset = 100L, chunkSize = 100L)
+        )
+        val mOther = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "other", fileIndex = 0, fileName = "Keep.m4b", fileSizeBytes = 100L, chunkCount = 1, chunkIndex = 0, chunkOffset = 0L, chunkSize = 100L)
+        )
+        val docs = listOf(
+            RemoteDocument(-100L, 101L, "rf0", "u0", "Book.m4b.part001", "application/octet-stream", 100L, m0),
+            RemoteDocument(-100L, 102L, "rf1", "u1", "Book.m4b.part002", "application/octet-stream", 100L, m1),
+            // Orphaned duplicate from an earlier paused upload of the same task
+            RemoteDocument(-100L, 103L, "rf1_dup", "u2", "Book.m4b.part002", "application/octet-stream", 100L, m1),
+            // Unrelated book that must NOT be deleted
+            RemoteDocument(-100L, 200L, "rf_keep", "u3", "Keep.m4b", "application/octet-stream", 100L, mOther)
+        )
+
+        val tracksJson = AudioTrackCodec.encode(
+            listOf(
+                AudioTrack(
+                    fileIndex = 0,
+                    title = "Book",
+                    fileName = "Book.m4b",
+                    mimeType = "audio/mp4",
+                    totalSizeBytes = 200L,
+                    chunks = listOf(
+                        AudioChunk(0, "rf0", 101L, 0L, 100L),
+                        AudioChunk(1, "rf1", 102L, 100L, 100L)
+                    )
+                )
+            )
+        )
+        val book = AudiobookEntity(
+            id = "task:del1",
+            title = "Book",
+            shelf = AudiobookEntity.SHELF_CHANNEL,
+            sourceChatId = -100L,
+            taskId = "del1",
+            tracksJson = tracksJson,
+            totalSizeBytes = 200L,
+            addedAt = 1L
+        )
+
+        val dao = FakeAudiobookDao()
+        dao.upsert(book)
+        val telegram = FakeHistoryTelegramClient(docs)
+        val sync = ChannelLibrarySync(telegram, dao, clock = { 50L })
+
+        val deletedCount = sync.deleteBookFromChannel(book)
+        assertEquals(3, deletedCount)
+        assertEquals(setOf(101L, 102L, 103L), telegram.deletedIds.toSet())
+        assertEquals(null, dao.byId("task:del1"))
+    }
+
     private class FakeHistoryTelegramClient(private val docs: List<RemoteDocument>) : TelegramClient {
+        val deletedIds = mutableListOf<Long>()
         override val authState: StateFlow<TelegramAuthState> = MutableStateFlow(TelegramAuthState.Ready)
         override suspend fun start(credentials: TelegramCredentials) = Unit
         override suspend fun submitPhoneNumber(phone: String) = Unit
@@ -136,7 +194,9 @@ class ChannelLibrarySyncTest {
         override suspend fun createPrivateChannel(title: String): StorageChannel = StorageChannel(1L, title)
         override fun uploadDocument(chatId: Long, localPath: String, fileName: String, mimeType: String, caption: String): Flow<TelegramUploadEvent> = emptyFlow()
         override suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument? = null
-        override suspend fun deleteMessages(chatId: Long, messageIds: List<Long>) = Unit
+        override suspend fun deleteMessages(chatId: Long, messageIds: List<Long>) {
+            deletedIds += messageIds
+        }
         override suspend fun fetchDocuments(chatId: Long, fromMessageId: Long, limit: Int): TelegramMessagePage =
             if (fromMessageId == 0L) TelegramMessagePage(docs, 0L) else TelegramMessagePage(emptyList(), 0L)
     }

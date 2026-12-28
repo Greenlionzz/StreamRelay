@@ -161,6 +161,67 @@ class ChannelLibrarySync(
             )
         }
 
+    /**
+     * Deletes every Telegram message belonging to [book] (all track chunks plus any leftover
+     * duplicate/shifted messages sharing the same [AudiobookEntity.taskId]), then removes the
+     * book from the local library. Returns the number of Telegram messages deleted.
+     */
+    suspend fun deleteBookFromChannel(
+        book: AudiobookEntity,
+        fallbackChatId: Long? = null,
+        maxMessages: Int = DEFAULT_MAX_MESSAGES
+    ): Int = withContext(Dispatchers.IO) {
+        val chatId = book.sourceChatId ?: fallbackChatId
+            ?: error("No Telegram channel associated with this book.")
+
+        val messageIds = linkedSetOf<Long>()
+        AudioTrackCodec.decode(book.tracksJson).forEach { track ->
+            track.chunks.forEach { chunk ->
+                if (chunk.messageId > 0L) messageIds += chunk.messageId
+            }
+        }
+
+        // Also sweep channel history for any duplicate/shifted chunks from paused uploads with the same taskId.
+        val taskId = book.taskId?.takeIf { it.isNotBlank() }
+        if (taskId != null) {
+            var fromMessageId = 0L
+            var scanned = 0
+            while (scanned < maxMessages) {
+                val page = telegramClient.fetchDocuments(
+                    chatId = chatId,
+                    fromMessageId = fromMessageId,
+                    limit = PAGE_SIZE
+                )
+                if (page.documents.isEmpty() && page.nextFromMessageId == 0L) break
+                for (doc in page.documents) {
+                    val manifest = ChunkManifestCodec.decode(doc.caption)
+                    if (manifest != null && manifest.taskId == taskId && doc.messageId > 0L) {
+                        messageIds += doc.messageId
+                    }
+                }
+                scanned += PAGE_SIZE
+                if (page.nextFromMessageId == 0L || page.nextFromMessageId == fromMessageId) break
+                fromMessageId = page.nextFromMessageId
+            }
+        }
+
+        val toDelete = messageIds.toList()
+        if (toDelete.isEmpty()) {
+            error("No uploaded Telegram messages found for this book.")
+        }
+
+        toDelete.chunked(DELETE_BATCH_SIZE).forEach { batch ->
+            telegramClient.deleteMessagesOrThrow(chatId, batch)
+        }
+        audiobookDao.deleteById(book.id)
+
+        CrashLogger.info(
+            TAG,
+            "Deleted book=${book.id} from chat=$chatId messages=${toDelete.size}"
+        )
+        toDelete.size
+    }
+
     internal fun buildTracksFromManifests(
         entries: List<Pair<ChunkManifest, RemoteDocument>>
     ): List<AudioTrack> {
@@ -302,6 +363,7 @@ class ChannelLibrarySync(
     companion object {
         private const val TAG = "ChannelLibrarySync"
         private const val PAGE_SIZE = 100
+        private const val DELETE_BATCH_SIZE = 100
         private const val DEFAULT_MAX_MESSAGES = 500
         private const val MAX_CHAIN_VISITS = 2_000
 

@@ -124,6 +124,25 @@ class LibraryViewModel(
         }
     }
 
+    fun deleteBookFromChannel(book: AudiobookEntity) {
+        if (syncing.value) return
+        viewModelScope.launch {
+            val fallbackChatId = appPreferences.prefs.first().defaultChatId
+            if (playerController.state.value.currentBookId == book.id) {
+                playerController.pause()
+            }
+            syncing.value = true
+            runCatching {
+                channelLibrarySync.deleteBookFromChannel(book, fallbackChatId = fallbackChatId)
+            }.onSuccess { deletedCount ->
+                message.value = "Deleted \"${book.title}\" and $deletedCount part${if (deletedCount == 1) "" else "s"} from channel"
+            }.onFailure { err ->
+                message.value = "Channel delete failed: ${err.message ?: "unknown error"}"
+            }
+            syncing.value = false
+        }
+    }
+
     fun addBookmark(label: String, note: String) {
         val ps = playerController.state.value
         val bookId = ps.currentBookId ?: return

@@ -27,6 +27,9 @@ interface TelegramClient {
 
     suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument?
     suspend fun deleteMessages(chatId: Long, messageIds: List<Long>)
+    suspend fun deleteMessagesOrThrow(chatId: Long, messageIds: List<Long>) {
+        deleteMessages(chatId, messageIds)
+    }
 
     suspend fun fetchDocuments(
         chatId: Long,
