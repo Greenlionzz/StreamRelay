@@ -1,5 +1,10 @@
 package com.streamrelay.torrent.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -160,6 +165,7 @@ fun StreamRelayAppNav(
 
     var currentTab by remember { mutableStateOf(AppTab.DISCOVER) }
     var libraryTab by remember { mutableStateOf(LibraryShelfTab.NOW_PLAYING) }
+    var previousTabBeforePlayer by remember { mutableStateOf<Pair<AppTab, LibraryShelfTab>?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var pendingDraft by remember { mutableStateOf<PendingTransferDraft?>(null) }
@@ -356,6 +362,20 @@ fun StreamRelayAppNav(
                         onSetSleepTimer = libraryViewModel::setSleepTimer,
                         onToggleSkipSilence = libraryViewModel::toggleSkipSilence,
                         onToggleVolumeBoost = libraryViewModel::toggleVolumeBoost,
+                        onCollapsePlayer = {
+                            val prev = previousTabBeforePlayer
+                            previousTabBeforePlayer = null
+                            if (prev != null && !(prev.first == AppTab.LIBRARY && prev.second == LibraryShelfTab.NOW_PLAYING)) {
+                                currentTab = prev.first
+                                libraryTab = prev.second
+                            } else {
+                                libraryTab = if (libraryState.channelBooks.isNotEmpty()) {
+                                    LibraryShelfTab.CHANNEL
+                                } else {
+                                    LibraryShelfTab.WANT_TO_READ
+                                }
+                            }
+                        },
                         onMoveShelf = libraryViewModel::moveShelf,
                         onDeleteBook = libraryViewModel::deleteBook,
                         onDeleteBookFromChannel = libraryViewModel::deleteBookFromChannel,
@@ -540,7 +560,11 @@ fun StreamRelayAppNav(
                         }
                     },
                     bottomBar = {
-                        if (showMiniPlayer) {
+                        AnimatedVisibility(
+                            visible = showMiniPlayer,
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut()
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -551,6 +575,7 @@ fun StreamRelayAppNav(
                                     playerState = libraryState.playerState,
                                     showTrackSkip = true,
                                     onOpenPlayer = {
+                                        previousTabBeforePlayer = currentTab to libraryTab
                                         libraryTab = LibraryShelfTab.NOW_PLAYING
                                         currentTab = AppTab.LIBRARY
                                     },
@@ -613,7 +638,11 @@ fun StreamRelayAppNav(
                             .fillMaxWidth()
                             .navigationBarsPadding()
                     ) {
-                        if (showMiniPlayer) {
+                        AnimatedVisibility(
+                            visible = showMiniPlayer,
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut()
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -623,6 +652,7 @@ fun StreamRelayAppNav(
                                     playerState = libraryState.playerState,
                                     showTrackSkip = false,
                                     onOpenPlayer = {
+                                        previousTabBeforePlayer = currentTab to libraryTab
                                         libraryTab = LibraryShelfTab.NOW_PLAYING
                                         currentTab = AppTab.LIBRARY
                                     },

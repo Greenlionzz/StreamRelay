@@ -96,6 +96,20 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import com.streamrelay.torrent.core.player.AudiobookPlaybackService
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.launch
 
 @Composable
 fun LibraryScreen(
@@ -112,6 +126,7 @@ fun LibraryScreen(
     onSetSleepTimer: (Int) -> Unit,
     onToggleSkipSilence: () -> Unit,
     onToggleVolumeBoost: () -> Unit,
+    onCollapsePlayer: () -> Unit,
     onMoveShelf: (String, String) -> Unit,
     onDeleteBook: (String) -> Unit,
     onDeleteBookFromChannel: (AudiobookEntity) -> Unit,
@@ -207,35 +222,115 @@ fun LibraryScreen(
                 val trackCount = state.playerState.trackCount
                 val hasMoreBelow = trackCount > 1 || bookmarksHere.isNotEmpty() || otherInProgress.isNotEmpty()
 
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val listState = rememberLazyListState()
+                val scope = rememberCoroutineScope()
+                val density = LocalDensity.current
+                val dismissThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
+                val dismissExitPx = remember(density) { with(density) { 360.dp.toPx() } }
+                val velocityThreshold = remember(density) { with(density) { 900.dp.toPx() } }
+                val dragOffsetY = remember { Animatable(0f) }
+
+                val collapseWithAnimation: () -> Unit = {
+                    scope.launch {
+                        dragOffsetY.animateTo(dismissExitPx, tween(180))
+                        onCollapsePlayer()
+                        dragOffsetY.snapTo(0f)
+                    }
+                }
+
+                val slideDownConnection = remember(state.playerState.hasActiveItem, dismissThresholdPx, velocityThreshold) {
+                    object : NestedScrollConnection {
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            if (!state.playerState.hasActiveItem || source != NestedScrollSource.UserInput) {
+                                return Offset.Zero
+                            }
+                            val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                            val current = dragOffsetY.value
+                            if (current > 0f && available.y < 0f) {
+                                val next = (current + available.y).coerceAtLeast(0f)
+                                val consumed = next - current
+                                scope.launch { dragOffsetY.snapTo(next) }
+                                return Offset(0f, consumed)
+                            }
+                            if (atTop && available.y > 0f) {
+                                val next = (current + available.y * 0.85f).coerceAtLeast(0f)
+                                scope.launch { dragOffsetY.snapTo(next) }
+                                return Offset(0f, available.y)
+                            }
+                            return Offset.Zero
+                        }
+
+                        override suspend fun onPreFling(available: Velocity): Velocity {
+                            val current = dragOffsetY.value
+                            if (current <= 0f) return Velocity.Zero
+                            if (current >= dismissThresholdPx || available.y >= velocityThreshold) {
+                                dragOffsetY.animateTo(dismissExitPx, tween(180))
+                                onCollapsePlayer()
+                                dragOffsetY.snapTo(0f)
+                            } else {
+                                dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                            }
+                            return available
+                        }
+                    }
+                }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(slideDownConnection)
+                        .graphicsLayer {
+                            val offset = dragOffsetY.value
+                            translationY = offset
+                            val progress = (offset / (dismissThresholdPx * 2.8f)).coerceIn(0f, 1f)
+                            alpha = 1f - (progress * 0.4f)
+                            val scale = 1f - (progress * 0.06f)
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                ) {
                 // Leave a strip at the bottom when there is something to scroll to.
                 val playerHeight = if (hasMoreBelow) maxHeight - 72.dp else maxHeight - 40.dp
 
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     if (state.playerState.hasActiveItem) {
                         item(key = "active_player") {
-                            Box(
+                            Column(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = playerHeight),
-                                contentAlignment = Alignment.Center
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
-                            FullPlayerHeroCard(
-                                playerState = state.playerState,
-                                maxArtSize = (playerHeight - 24.dp).coerceAtLeast(200.dp),
-                                onTogglePlayPause = onTogglePlayPause,
-                                onSeekTo = onSeekTo,
-                                onSkipBy = onSkipBy,
-                                onNextTrack = onNextTrack,
-                                onPreviousTrack = onPreviousTrack,
-                                onSetSpeed = onSetSpeed,
-                                onSetSleepTimer = onSetSleepTimer,
-                                onToggleSkipSilence = onToggleSkipSilence,
-                                onToggleVolumeBoost = onToggleVolumeBoost,
-                                onAddBookmarkClick = { showBookmarkSheet = true }
-                            )
+                                // Subtle slide-down handle + tap-to-minimize button
+                                IconButton(
+                                    onClick = collapseWithAnimation,
+                                    modifier = Modifier.size(width = 72.dp, height = 28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = "Minimize player",
+                                        tint = RelayColors.TextTertiary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                FullPlayerHeroCard(
+                                    playerState = state.playerState,
+                                    maxArtSize = (playerHeight - 48.dp).coerceAtLeast(200.dp),
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onSeekTo = onSeekTo,
+                                    onSkipBy = onSkipBy,
+                                    onNextTrack = onNextTrack,
+                                    onPreviousTrack = onPreviousTrack,
+                                    onSetSpeed = onSetSpeed,
+                                    onSetSleepTimer = onSetSleepTimer,
+                                    onToggleSkipSilence = onToggleSkipSilence,
+                                    onToggleVolumeBoost = onToggleVolumeBoost,
+                                    onAddBookmarkClick = { showBookmarkSheet = true }
+                                )
                             }
                         }
                     }
