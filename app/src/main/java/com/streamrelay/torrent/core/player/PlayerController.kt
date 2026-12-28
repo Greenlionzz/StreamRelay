@@ -93,6 +93,7 @@ class PlayerController(
             return
         }
 
+        _state.update { it.copy(errorMessage = null) }
         val startTrackIdx = (trackIndex ?: book.currentTrackIndex).coerceIn(0, tracks.lastIndex)
         val startPosMs = (positionMs ?: book.positionMs).coerceAtLeast(0L)
 
@@ -301,13 +302,35 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val detail = formatPlaybackError(error)
             _state.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    errorMessage = error.localizedMessage ?: "Playback failed"
+                    errorMessage = detail
                 )
             }
+        }
+    }
+
+    private fun formatPlaybackError(error: PlaybackException): String {
+        val messages = mutableListOf<String>()
+        var cursor: Throwable? = error.cause
+        var depth = 0
+        while (cursor != null && depth < 5) {
+            val msg = cursor.message?.trim()
+            if (!msg.isNullOrBlank() && msg != messages.lastOrNull()) {
+                messages += msg
+            }
+            cursor = cursor.cause
+            depth++
+        }
+        val root = messages.lastOrNull()
+        val base = error.localizedMessage?.trim().orEmpty().ifBlank { "Playback failed" }
+        return when {
+            root != null && !root.equals(base, ignoreCase = true) -> "$base: $root"
+            error.errorCodeName.isNotBlank() -> "$base (${error.errorCodeName})"
+            else -> base
         }
     }
 }

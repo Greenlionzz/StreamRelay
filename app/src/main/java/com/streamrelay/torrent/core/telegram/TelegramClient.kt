@@ -35,8 +35,12 @@ interface TelegramClient {
     ): TelegramMessagePage = TelegramMessagePage(emptyList(), 0L)
 
     suspend fun resolveFile(remoteFileId: String): TelegramFileInfo? = null
+    suspend fun resolveFileOrThrow(remoteFileId: String): TelegramFileInfo =
+        resolveFile(remoteFileId) ?: throw java.io.IOException("Could not resolve Telegram file $remoteFileId")
     suspend fun getFileInfo(fileId: Int): TelegramFileInfo? = null
     suspend fun requestFileRange(fileId: Int, offset: Long, limit: Long): TelegramFileInfo? = null
+    suspend fun requestFileRangeOrThrow(fileId: Int, offset: Long, limit: Long): TelegramFileInfo? =
+        requestFileRange(fileId, offset, limit)
     suspend fun readFilePart(fileId: Int, offset: Long, count: Long): ByteArray = ByteArray(0)
     suspend fun cancelFileDownload(fileId: Int) = Unit
     fun fileUpdates(fileId: Int): Flow<TelegramFileInfo> = kotlinx.coroutines.flow.emptyFlow()

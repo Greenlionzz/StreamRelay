@@ -46,6 +46,7 @@ class AudiobookPlaybackService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
+    private var telegramFactory: TelegramChunkDataSource.Factory? = null
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var sleepEndsAtMs: Long = 0L
@@ -55,7 +56,7 @@ class AudiobookPlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
-        val telegramFactory = TelegramChunkDataSource.Factory(telegramClient) { bookId, fileIndex ->
+        val factory = TelegramChunkDataSource.Factory(telegramClient) { bookId, fileIndex ->
             val cached = synchronized(trackCache) { trackCache[bookId] }
             val tracks = cached ?: run {
                 val loaded = audiobookDao.byId(bookId)?.let { AudioTrackCodec.decode(it.tracksJson) }.orEmpty()
@@ -64,10 +65,11 @@ class AudiobookPlaybackService : MediaSessionService() {
             }
             tracks.firstOrNull { it.fileIndex == fileIndex }
         }
+        telegramFactory = factory
 
         val defaultFactory = DefaultDataSource.Factory(this)
         val routingFactory = androidx.media3.datasource.DataSource.Factory {
-            val srSource = telegramFactory.createDataSource()
+            val srSource = factory.createDataSource()
             val fallbackSource = defaultFactory.createDataSource()
             SchemeRoutingDataSource(
                 streamScheme = AudioTrack.STREAM_SCHEME,
@@ -105,6 +107,9 @@ class AudiobookPlaybackService : MediaSessionService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
                     persistCurrentPosition(markFinished = true)
+                    serviceScope.launch(Dispatchers.IO) { telegramFactory?.cancelActiveDownload() }
+                } else if (playbackState == Player.STATE_IDLE) {
+                    serviceScope.launch(Dispatchers.IO) { telegramFactory?.cancelActiveDownload() }
                 }
             }
         })
@@ -142,12 +147,17 @@ class AudiobookPlaybackService : MediaSessionService() {
         persistCurrentPosition()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
+        val factory = telegramFactory
+        telegramFactory = null
         mediaSession?.run {
             player.release()
             release()
         }
         mediaSession = null
         player = null
+        if (factory != null) {
+            CoroutineScope(Dispatchers.IO).launch { factory.release() }
+        }
         serviceScope.cancel()
         super.onDestroy()
     }

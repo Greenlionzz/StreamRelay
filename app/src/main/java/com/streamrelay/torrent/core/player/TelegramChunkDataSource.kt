@@ -28,15 +28,16 @@ class TelegramChunkByteReader(
     private val readAheadBytes: Long = DEFAULT_READ_AHEAD_BYTES,
     private val waitTimeoutMs: Long = DEFAULT_WAIT_TIMEOUT_MS,
     private val blockSize: Int = DEFAULT_BLOCK_SIZE,
-    private val maxCachedBlocks: Int = DEFAULT_MAX_CACHED_BLOCKS
+    private val maxCachedBlocks: Int = DEFAULT_MAX_CACHED_BLOCKS,
+    private val sharedCache: SharedChunkCache? = null
 ) {
     private val sortedChunks: List<AudioChunk> = chunks.sortedBy { it.offset }
-    private val resolvedFileIds = mutableMapOf<String, Int>()
-    private val blockCache = object : LinkedHashMap<Pair<Int, Long>, ByteArray>(maxCachedBlocks + 1, 0.75f, true) {
+    private val localResolvedFileIds = mutableMapOf<String, Int>()
+    private val localBlockCache = object : LinkedHashMap<Pair<Int, Long>, ByteArray>(maxCachedBlocks + 1, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int, Long>, ByteArray>?): Boolean =
             size > maxCachedBlocks
     }
-    private var lastActiveFileId: Int? = null
+    private var localLastActiveFileId: Int? = null
 
     val totalSize: Long by lazy {
         val fromChunks = sortedChunks.maxOfOrNull { it.offset + it.sizeBytes } ?: 0L
@@ -59,7 +60,10 @@ class TelegramChunkByteReader(
         var cursor = position
 
         while (written < targetLength) {
-            val chunk = findChunk(cursor) ?: break
+            val chunk = findChunk(cursor)
+                ?: throw IOException(
+                    "Missing audio chunk at offset $cursor (have ${sortedChunks.size} chunks, total $totalSize bytes). Try Sync Channel or re-upload."
+                )
             val localOffset = cursor - chunk.offset
             val chunkRemaining = (chunk.sizeBytes - localOffset).coerceAtLeast(0L)
             if (chunkRemaining <= 0L) break
@@ -78,17 +82,20 @@ class TelegramChunkByteReader(
     }
 
     suspend fun close() {
-        val fileId = lastActiveFileId
-        lastActiveFileId = null
-        if (fileId != null) {
-            runCatching { telegramClient.cancelFileDownload(fileId) }
+        // Only cancel immediately when there is no shared cache; when streaming m4b files,
+        // Mp4Extractor repeatedly closes/reopens DataSource during moov probing and seeking.
+        if (sharedCache == null) {
+            val fileId = localLastActiveFileId
+            localLastActiveFileId = null
+            if (fileId != null) {
+                runCatching { telegramClient.cancelFileDownload(fileId) }
+            }
+            localBlockCache.clear()
         }
-        blockCache.clear()
     }
 
     internal fun findChunk(globalOffset: Long): AudioChunk? {
         if (globalOffset < 0L) return null
-        // Binary-friendly linear scan (typically < 100 chunks per audiobook file)
         for (chunk in sortedChunks) {
             if (globalOffset >= chunk.offset && globalOffset < chunk.offset + chunk.sizeBytes) {
                 return chunk
@@ -111,12 +118,12 @@ class TelegramChunkByteReader(
             val blockStart = (cursor / blockSize) * blockSize
             val offsetInBlock = (cursor - blockStart).toInt()
             val cacheKey = fileId to blockStart
-            val block = blockCache[cacheKey] ?: run {
+            val block = getCachedBlock(cacheKey) ?: run {
                 val blockToFetch = minOf(blockSize.toLong(), (chunk.sizeBytes - blockStart).coerceAtLeast(0L))
                 if (blockToFetch <= 0L) return if (written == 0) ByteArray(0) else out.copyOf(written)
                 val fetched = fetchRaw(fileId, chunk.sizeBytes, blockStart, blockToFetch)
                 if (fetched.isNotEmpty()) {
-                    blockCache[cacheKey] = fetched
+                    putCachedBlock(cacheKey, fetched)
                 }
                 fetched
             }
@@ -130,20 +137,40 @@ class TelegramChunkByteReader(
         return if (written == length) out else out.copyOf(written)
     }
 
+    private fun getCachedBlock(key: Pair<Int, Long>): ByteArray? =
+        if (sharedCache != null) sharedCache.getBlock(key) else localBlockCache[key]
+
+    private fun putCachedBlock(key: Pair<Int, Long>, data: ByteArray) {
+        if (sharedCache != null) sharedCache.putBlock(key, data) else localBlockCache[key] = data
+    }
+
     private suspend fun resolveFileId(remoteFileId: String): Int {
-        resolvedFileIds[remoteFileId]?.let { return it }
-        val info = telegramClient.resolveFile(remoteFileId)
-            ?: throw IOException("Could not resolve Telegram file $remoteFileId")
-        resolvedFileIds[remoteFileId] = info.fileId
+        val cached = if (sharedCache != null) {
+            sharedCache.getFileId(remoteFileId)
+        } else {
+            localResolvedFileIds[remoteFileId]
+        }
+        if (cached != null) return cached
+        val info = telegramClient.resolveFileOrThrow(remoteFileId)
+        if (sharedCache != null) {
+            sharedCache.putFileId(remoteFileId, info.fileId)
+        } else {
+            localResolvedFileIds[remoteFileId] = info.fileId
+        }
         return info.fileId
     }
 
     private suspend fun fetchRaw(fileId: Int, chunkSize: Long, offset: Long, count: Long): ByteArray {
-        val previous = lastActiveFileId
+        val previous = if (sharedCache != null) {
+            sharedCache.swapActiveFileId(fileId)
+        } else {
+            val prev = localLastActiveFileId
+            localLastActiveFileId = fileId
+            prev
+        }
         if (previous != null && previous != fileId) {
             runCatching { telegramClient.cancelFileDownload(previous) }
         }
-        lastActiveFileId = fileId
 
         val current = telegramClient.getFileInfo(fileId)
         val effectiveSize = current?.effectiveSize?.takeIf { it > 0L } ?: chunkSize
@@ -152,7 +179,7 @@ class TelegramChunkByteReader(
 
         if (current == null || !current.hasRange(offset, safeCount)) {
             val prefetchLimit = minOf(maxOf(safeCount, readAheadBytes), (effectiveSize - offset).coerceAtLeast(0L))
-            val requested = telegramClient.requestFileRange(fileId, offset, prefetchLimit)
+            val requested = telegramClient.requestFileRangeOrThrow(fileId, offset, prefetchLimit)
             if (requested == null || !requested.hasRange(offset, safeCount)) {
                 awaitRange(fileId, offset, safeCount)
             }
@@ -187,13 +214,64 @@ class TelegramChunkByteReader(
 }
 
 /**
+ * Thread-safe cache shared across [TelegramChunkDataSource] instances so m4b `moov` probing
+ * and scrubbing reuse resolved TDLib file IDs and prefetched 256 KB blocks without thrashing.
+ */
+class SharedChunkCache(private val maxCachedBlocks: Int = 16) {
+    private val resolvedFileIds = mutableMapOf<String, Int>()
+    private val blocks = object : LinkedHashMap<Pair<Int, Long>, ByteArray>(maxCachedBlocks + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int, Long>, ByteArray>?): Boolean =
+            size > maxCachedBlocks
+    }
+    private var activeFileId: Int? = null
+
+    @Synchronized
+    fun getFileId(remoteFileId: String): Int? = resolvedFileIds[remoteFileId]
+
+    @Synchronized
+    fun putFileId(remoteFileId: String, fileId: Int) {
+        resolvedFileIds[remoteFileId] = fileId
+    }
+
+    @Synchronized
+    fun getBlock(key: Pair<Int, Long>): ByteArray? = blocks[key]
+
+    @Synchronized
+    fun putBlock(key: Pair<Int, Long>, data: ByteArray) {
+        blocks[key] = data
+    }
+
+    @Synchronized
+    fun swapActiveFileId(newFileId: Int): Int? {
+        val prev = activeFileId
+        activeFileId = newFileId
+        return prev
+    }
+
+    @Synchronized
+    fun takeActiveFileId(): Int? {
+        val prev = activeFileId
+        activeFileId = null
+        return prev
+    }
+
+    @Synchronized
+    fun clear() {
+        resolvedFileIds.clear()
+        blocks.clear()
+        activeFileId = null
+    }
+}
+
+/**
  * Media3 [BaseDataSource] that streams `sr://track?book=<id>&file=<idx>` URIs directly from
  * chunked or standalone Telegram documents without downloading the whole audiobook first.
  */
 @UnstableApi
 class TelegramChunkDataSource(
     private val telegramClient: TelegramClient,
-    private val trackResolver: suspend (bookId: String, fileIndex: Int) -> AudioTrack?
+    private val trackResolver: suspend (bookId: String, fileIndex: Int) -> AudioTrack?,
+    private val sharedCache: SharedChunkCache? = null
 ) : BaseDataSource(true) {
 
     private var reader: TelegramChunkByteReader? = null
@@ -215,20 +293,26 @@ class TelegramChunkDataSource(
         val track = runBlocking { trackResolver(bookId, fileIndex) }
             ?: throw IOException("Audiobook track not found for $bookId/$fileIndex")
 
+        if (track.chunks.isEmpty()) {
+            throw IOException("No uploaded Telegram chunks found for ${track.title}. Try Sync Channel.")
+        }
+
         val byteReader = TelegramChunkByteReader(
             telegramClient = telegramClient,
             chunks = track.chunks,
-            declaredTotalSize = track.totalSizeBytes
+            declaredTotalSize = track.totalSizeBytes,
+            sharedCache = sharedCache
         )
         reader = byteReader
         val totalSize = byteReader.totalSize
-        bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
-            dataSpec.length
-        } else {
-            totalSize - position
-        }
-        if (bytesRemaining < 0L) {
+        val availableFromPos = totalSize - position
+        if (availableFromPos < 0L) {
             throw IOException("Seek position $position beyond track size $totalSize")
+        }
+        bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            minOf(dataSpec.length, availableFromPos)
+        } else {
+            availableFromPos
         }
 
         opened = true
@@ -244,9 +328,12 @@ class TelegramChunkDataSource(
         val toRead = minOf(length.toLong(), bytesRemaining).toInt()
         val data = try {
             runBlocking { activeReader.read(position, toRead) }
+        } catch (e: IOException) {
+            CrashLogger.error(TAG, "Stream read failed at offset=$position len=$toRead", e)
+            throw e
         } catch (e: Exception) {
             CrashLogger.error(TAG, "Stream read failed at offset=$position len=$toRead", e)
-            throw IOException("Telegram stream read failed", e)
+            throw IOException(e.message ?: "Telegram stream read failed", e)
         }
         if (data.isEmpty()) return C.RESULT_END_OF_INPUT
 
@@ -276,8 +363,22 @@ class TelegramChunkDataSource(
         private val telegramClient: TelegramClient,
         private val trackResolver: suspend (bookId: String, fileIndex: Int) -> AudioTrack?
     ) : DataSource.Factory {
+        private val sharedCache = SharedChunkCache()
+
         override fun createDataSource(): DataSource =
-            TelegramChunkDataSource(telegramClient, trackResolver)
+            TelegramChunkDataSource(telegramClient, trackResolver, sharedCache)
+
+        suspend fun cancelActiveDownload() {
+            val fileId = sharedCache.takeActiveFileId()
+            if (fileId != null) {
+                runCatching { telegramClient.cancelFileDownload(fileId) }
+            }
+        }
+
+        suspend fun release() {
+            cancelActiveDownload()
+            sharedCache.clear()
+        }
     }
 
     private companion object {

@@ -63,11 +63,59 @@ class TelegramChunkDataSourceTest {
         reader.close()
     }
 
+    @Test
+    fun `throws descriptive IOException on missing chunk gap`() = runBlocking {
+        val fakeClient = FakeStreamingTelegramClient(
+            mapOf("rf0" to (1 to ByteArray(50) { 1 }), "rf2" to (3 to ByteArray(50) { 3 }))
+        )
+        val reader = TelegramChunkByteReader(
+            telegramClient = fakeClient,
+            chunks = listOf(
+                AudioChunk(0, "rf0", 10L, 0L, 50L),
+                // Missing [50, 100) gap!
+                AudioChunk(2, "rf2", 12L, 100L, 50L)
+            ),
+            declaredTotalSize = 150L,
+            blockSize = 32
+        )
+
+        val err = try {
+            reader.read(40L, 30)
+            null
+        } catch (e: java.io.IOException) {
+            e
+        }
+        assertEquals(true, err?.message?.contains("Missing audio chunk at offset 50") == true)
+    }
+
+    @Test
+    fun `shared cache preserves blocks across close and reopen during m4b seeks`() = runBlocking {
+        val chunkBytes = ByteArray(128) { it.toByte() }
+        val fakeClient = FakeStreamingTelegramClient(mapOf("rf0" to (1 to chunkBytes)))
+        val shared = SharedChunkCache(maxCachedBlocks = 8)
+        val chunks = listOf(AudioChunk(0, "rf0", 10L, 0L, 128L))
+
+        val r1 = TelegramChunkByteReader(fakeClient, chunks, 128L, blockSize = 64, sharedCache = shared)
+        val first = r1.read(0L, 16)
+        assertArrayEquals(chunkBytes.copyOfRange(0, 16), first)
+        r1.close()
+
+        val callsAfterClose = fakeClient.readCalls
+        val cancelsAfterClose = fakeClient.cancelCalls
+        val r2 = TelegramChunkByteReader(fakeClient, chunks, 128L, blockSize = 64, sharedCache = shared)
+        val second = r2.read(16L, 16)
+        assertArrayEquals(chunkBytes.copyOfRange(16, 32), second)
+        assertEquals(callsAfterClose, fakeClient.readCalls)
+        assertEquals(0, cancelsAfterClose)
+        r2.close()
+    }
+
     private class FakeStreamingTelegramClient(
         private val files: Map<String, Pair<Int, ByteArray>>
     ) : TelegramClient {
         private val byId = files.values.associate { it.first to it.second }
         var readCalls = 0
+        var cancelCalls = 0
 
         override val authState: StateFlow<TelegramAuthState> = MutableStateFlow(TelegramAuthState.Ready)
         override suspend fun start(credentials: TelegramCredentials) = Unit
@@ -101,6 +149,10 @@ class TelegramChunkDataSourceTest {
             val start = offset.toInt().coerceIn(0, data.size)
             val end = (start + count.toInt()).coerceIn(start, data.size)
             return data.copyOfRange(start, end)
+        }
+
+        override suspend fun cancelFileDownload(fileId: Int) {
+            cancelCalls++
         }
     }
 }

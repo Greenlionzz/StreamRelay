@@ -86,6 +86,44 @@ class ChannelLibrarySyncTest {
         assertEquals(AudiobookEntity.SHELF_CHANNEL, standalone.shelf)
     }
 
+    @Test
+    fun `selects valid contiguous chunk chain when duplicate or shifted chunks exist after resume`() = runBlocking {
+        // Threshold layout: [0, 30), [30, 80), [80, 120) = 120 bytes
+        val t0 = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "m4b1", fileIndex = 0, fileName = "Book.m4b", fileSizeBytes = 120L, chunkCount = 3, chunkIndex = 0, chunkOffset = 0L, chunkSize = 30L)
+        )
+        val t1Old = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "m4b1", fileIndex = 0, fileName = "Book.m4b", fileSizeBytes = 120L, chunkCount = 3, chunkIndex = 1, chunkOffset = 30L, chunkSize = 50L)
+        )
+        val t1New = t1Old
+        val t2 = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "m4b1", fileIndex = 0, fileName = "Book.m4b", fileSizeBytes = 120L, chunkCount = 3, chunkIndex = 2, chunkOffset = 80L, chunkSize = 40L)
+        )
+        // Stray shifted legacy chunk from a bad resume: [50, 100)
+        val shifted = ChunkManifestCodec.encode(
+            ChunkManifest(taskId = "m4b1", fileIndex = 0, fileName = "Book.m4b", fileSizeBytes = 120L, chunkCount = 3, chunkIndex = 1, chunkOffset = 50L, chunkSize = 50L)
+        )
+
+        val docs = listOf(
+            // Newest-first messageId=50 is the bad shifted chunk for chunkIndex=1!
+            RemoteDocument(-100L, 50L, "rf_bad", "u0", "Book.m4b.part002", "application/octet-stream", 50L, shifted),
+            RemoteDocument(-100L, 40L, "rf_t2", "u1", "Book.m4b.part003", "application/octet-stream", 40L, t2),
+            RemoteDocument(-100L, 30L, "rf_t1_new", "u2", "Book.m4b.part002", "application/octet-stream", 50L, t1New),
+            RemoteDocument(-100L, 20L, "rf_t1_old", "u3", "Book.m4b.part002", "application/octet-stream", 49L, t1Old),
+            RemoteDocument(-100L, 10L, "rf_t0", "u4", "Book.m4b.part001", "application/octet-stream", 30L, t0)
+        )
+
+        val dao = FakeAudiobookDao()
+        val sync = ChannelLibrarySync(FakeHistoryTelegramClient(docs), dao, clock = { 10L })
+        sync.syncChannel(-100L)
+
+        val book = dao.byId("task:m4b1")!!
+        val chunks = AudioTrackCodec.decode(book.tracksJson).single().chunks
+        assertEquals(listOf("rf_t0", "rf_t1_new", "rf_t2"), chunks.map { it.remoteFileId })
+        assertEquals(listOf(0L, 30L, 80L), chunks.map { it.offset })
+        assertEquals(listOf(30L, 50L, 40L), chunks.map { it.sizeBytes })
+    }
+
     private class FakeHistoryTelegramClient(private val docs: List<RemoteDocument>) : TelegramClient {
         override val authState: StateFlow<TelegramAuthState> = MutableStateFlow(TelegramAuthState.Ready)
         override suspend fun start(credentials: TelegramCredentials) = Unit

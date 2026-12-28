@@ -236,16 +236,27 @@ class TdLibTelegramClient(
         return TelegramMessagePage(documents = docs, nextFromMessageId = if (messages.isEmpty()) 0L else nextId)
     }
 
-    override suspend fun resolveFile(remoteFileId: String): TelegramFileInfo? = runCatching {
-        val file = send(TdApi.GetRemoteFile(remoteFileId, null)) as? TdApi.File
-            ?: return@runCatching null
-        file.toTelegramFileInfo()
-    }.getOrElse {
-        runCatching {
+    override suspend fun resolveFile(remoteFileId: String): TelegramFileInfo? =
+        runCatching { resolveFileOrThrow(remoteFileId) }.getOrNull()
+
+    override suspend fun resolveFileOrThrow(remoteFileId: String): TelegramFileInfo {
+        val firstErr: Throwable = try {
+            val file = send(TdApi.GetRemoteFile(remoteFileId, null)) as? TdApi.File
+            if (file != null) return file.toTelegramFileInfo()
+            IllegalStateException("Empty response from GetRemoteFile")
+        } catch (t: Throwable) {
+            t
+        }
+        return try {
             val file = send(TdApi.GetRemoteFile(remoteFileId, TdApi.FileTypeDocument())) as? TdApi.File
-                ?: return@runCatching null
+                ?: throw IllegalStateException("Empty response from GetRemoteFile(Document)")
             file.toTelegramFileInfo()
-        }.getOrNull()
+        } catch (secondErr: Throwable) {
+            throw java.io.IOException(
+                "Telegram file lookup failed: ${secondErr.message ?: firstErr.message ?: "unknown"}",
+                secondErr
+            )
+        }
     }
 
     override suspend fun getFileInfo(fileId: Int): TelegramFileInfo? = runCatching {
@@ -254,18 +265,20 @@ class TdLibTelegramClient(
     }.getOrNull()
 
     override suspend fun requestFileRange(fileId: Int, offset: Long, limit: Long): TelegramFileInfo? =
-        runCatching {
-            val file = send(
-                TdApi.DownloadFile(
-                    fileId,
-                    STREAM_PRIORITY,
-                    offset.coerceAtLeast(0L),
-                    limit.coerceAtLeast(0L),
-                    false
-                )
-            ) as? TdApi.File ?: return null
-            file.toTelegramFileInfo()
-        }.getOrNull()
+        runCatching { requestFileRangeOrThrow(fileId, offset, limit) }.getOrNull()
+
+    override suspend fun requestFileRangeOrThrow(fileId: Int, offset: Long, limit: Long): TelegramFileInfo? {
+        val file = send(
+            TdApi.DownloadFile(
+                fileId,
+                STREAM_PRIORITY,
+                offset.coerceAtLeast(0L),
+                limit.coerceAtLeast(0L),
+                false
+            )
+        ) as? TdApi.File ?: return null
+        return file.toTelegramFileInfo()
+    }
 
     override suspend fun readFilePart(fileId: Int, offset: Long, count: Long): ByteArray {
         val data = send(

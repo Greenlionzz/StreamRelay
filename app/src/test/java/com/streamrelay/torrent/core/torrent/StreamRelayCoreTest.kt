@@ -114,6 +114,43 @@ class StreamRelayCoreTest {
     }
 
     @Test
+    fun `isLegacyFixedChunkLayout requires chunk 0 to be completed`() {
+        // Chunk 1 (50MB) finished before chunk 0 (20MB threshold) during concurrent upload -> must NOT flip layout!
+        assertEquals(
+            false,
+            TorrentUploadCoordinator.isLegacyFixedChunkLayout(
+                firstFileIndex = 0,
+                completedChunks = setOf(ChunkRef(0, 1)),
+                uploadedBytesCommitted = 50L,
+                chunkSizeBytes = 50L,
+                thresholdBytes = 20L
+            )
+        )
+        // Legacy task where chunk 0 itself was uploaded at full 50MB -> true
+        assertEquals(
+            true,
+            TorrentUploadCoordinator.isLegacyFixedChunkLayout(
+                firstFileIndex = 0,
+                completedChunks = setOf(ChunkRef(0, 0), ChunkRef(0, 1)),
+                uploadedBytesCommitted = 100L,
+                chunkSizeBytes = 50L,
+                thresholdBytes = 20L
+            )
+        )
+        // Modern threshold-sized chunk 0 -> false
+        assertEquals(
+            false,
+            TorrentUploadCoordinator.isLegacyFixedChunkLayout(
+                firstFileIndex = 0,
+                completedChunks = setOf(ChunkRef(0, 0), ChunkRef(0, 1)),
+                uploadedBytesCommitted = 70L,
+                chunkSizeBytes = 50L,
+                thresholdBytes = 20L
+            )
+        )
+    }
+
+    @Test
     fun `parallel chunk uploads run two concurrently and release multi-file entries safely`() = runBlocking {
         val dir = createTempDirectory("sr-parallel-test").toFile()
         try {

@@ -166,9 +166,10 @@ class ChannelLibrarySync(
     ): List<AudioTrack> {
         val byFile = entries.groupBy { it.first.fileIndex }
         return byFile.keys.sorted().mapNotNull { fileIndex ->
-            val fileEntries = byFile[fileIndex].orEmpty()
-                .distinctBy { it.first.chunkIndex }
-                .sortedBy { it.first.chunkIndex }
+            val rawEntries = byFile[fileIndex].orEmpty()
+            if (rawEntries.isEmpty()) return@mapNotNull null
+
+            val fileEntries = selectBestChunkChain(rawEntries)
             if (fileEntries.isEmpty()) return@mapNotNull null
             val first = fileEntries.first().first
             val chunks = fileEntries.map { (manifest, doc) ->
@@ -195,6 +196,97 @@ class ChannelLibrarySync(
         }
     }
 
+    /**
+     * Deduplicates chunk messages uploaded across pauses/resumes. Prefers entries whose
+     * remote size matches [ChunkManifest.chunkSize] and newest messageId on ties, and
+     * picks a contiguous byte chain starting at offset 0 whenever multiple variants exist.
+     */
+    private fun selectBestChunkChain(
+        entries: List<Pair<ChunkManifest, RemoteDocument>>
+    ): List<Pair<ChunkManifest, RemoteDocument>> {
+        // First deduplicate identical (offset, size) candidates keeping the best-matching newest message.
+        val canonicalByRange = entries
+            .groupBy { (m, doc) ->
+                val effectiveSize = doc.sizeBytes.takeIf { it > 0L } ?: m.chunkSize
+                m.chunkOffset to effectiveSize
+            }
+            .values
+            .map { candidates ->
+                candidates.sortedWith(
+                    compareByDescending<Pair<ChunkManifest, RemoteDocument>> { (m, doc) ->
+                        doc.sizeBytes > 0L && doc.sizeBytes == m.chunkSize
+                    }.thenByDescending { (_, doc) -> doc.messageId }
+                ).first()
+            }
+
+        val byOffset = canonicalByRange.groupBy { it.first.chunkOffset }
+        val targetTotal = entries.maxOfOrNull { it.first.fileSizeBytes } ?: 0L
+
+        // Try to follow a contiguous chain starting at offset 0 (handles mixed legacy/threshold resume layouts).
+        val bestChain = mutableListOf<Pair<ChunkManifest, RemoteDocument>>()
+        val current = mutableListOf<Pair<ChunkManifest, RemoteDocument>>()
+        var visited = 0
+
+        fun dfs(offset: Long) {
+            if (visited > MAX_CHAIN_VISITS) return
+            visited++
+            val nextCandidates = byOffset[offset].orEmpty()
+                .sortedWith(
+                    compareByDescending<Pair<ChunkManifest, RemoteDocument>> { (m, doc) ->
+                        doc.sizeBytes > 0L && doc.sizeBytes == m.chunkSize
+                    }.thenByDescending { (_, doc) -> doc.messageId }
+                )
+            if (nextCandidates.isEmpty()) {
+                val curEnd = current.lastOrNull()?.let { (m, doc) ->
+                    m.chunkOffset + (doc.sizeBytes.takeIf { it > 0L } ?: m.chunkSize)
+                } ?: 0L
+                val bestEnd = bestChain.lastOrNull()?.let { (m, doc) ->
+                    m.chunkOffset + (doc.sizeBytes.takeIf { it > 0L } ?: m.chunkSize)
+                } ?: 0L
+                if (curEnd > bestEnd || (curEnd == bestEnd && current.size > bestChain.size)) {
+                    bestChain.clear()
+                    bestChain.addAll(current)
+                }
+                return
+            }
+            for (cand in nextCandidates) {
+                val size = cand.second.sizeBytes.takeIf { it > 0L } ?: cand.first.chunkSize
+                if (size <= 0L) continue
+                current += cand
+                dfs(cand.first.chunkOffset + size)
+                current.removeAt(current.lastIndex)
+                val bestEnd = bestChain.lastOrNull()?.let { (m, doc) ->
+                    m.chunkOffset + (doc.sizeBytes.takeIf { it > 0L } ?: m.chunkSize)
+                } ?: 0L
+                if (targetTotal > 0L && bestEnd >= targetTotal) return
+            }
+        }
+
+        if (byOffset.containsKey(0L)) {
+            dfs(0L)
+        }
+        val bestEnd = bestChain.lastOrNull()?.let { (m, doc) ->
+            m.chunkOffset + (doc.sizeBytes.takeIf { it > 0L } ?: m.chunkSize)
+        } ?: 0L
+
+        if (bestChain.isNotEmpty() && (targetTotal <= 0L || bestEnd >= targetTotal)) {
+            return bestChain
+        }
+
+        // Fallback: keep all best-per-chunkIndex sorted by offset so missing ranges stay diagnosable.
+        return entries
+            .groupBy { it.first.chunkIndex }
+            .values
+            .map { candidates ->
+                candidates.sortedWith(
+                    compareByDescending<Pair<ChunkManifest, RemoteDocument>> { (m, doc) ->
+                        doc.sizeBytes > 0L && doc.sizeBytes == m.chunkSize
+                    }.thenByDescending { (_, doc) -> doc.messageId }
+                ).first()
+            }
+            .sortedWith(compareBy({ it.first.chunkOffset }, { it.first.chunkIndex }))
+    }
+
     private fun deriveBookTitle(tracks: List<AudioTrack>, fallback: String): String {
         if (tracks.size == 1) return tracks.first().title.ifBlank { cleanDisplayTitle(fallback) }
         val names = tracks.map { it.title }
@@ -211,6 +303,7 @@ class ChannelLibrarySync(
         private const val TAG = "ChannelLibrarySync"
         private const val PAGE_SIZE = 100
         private const val DEFAULT_MAX_MESSAGES = 500
+        private const val MAX_CHAIN_VISITS = 2_000
 
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4b", "m4a", "aac", "ogg", "opus", "flac", "wav", "wma", "webm"

@@ -208,9 +208,15 @@ class TorrentUploadCoordinator(
 
                 // Detect tasks started before threshold-sized chunk 0 (v1.0.3 and earlier) so resume
                 // never shifts chunk boundaries and re-uploads already completed bytes.
-                val legacyFixedChunkLayout = completedChunks.isNotEmpty() &&
-                    uploadedBytesCommitted == completedChunks.size.toLong() * chunkSize &&
-                    thresholdBytes < chunkSize
+                // Require chunk 0 to be present so a concurrent chunk 1 finishing before chunk 0
+                // never falsely flips this flag and corrupts subsequent chunk offsets.
+                val legacyFixedChunkLayout = isLegacyFixedChunkLayout(
+                    firstFileIndex = firstFile.index,
+                    completedChunks = completedChunks,
+                    uploadedBytesCommitted = uploadedBytesCommitted,
+                    chunkSizeBytes = chunkSize,
+                    thresholdBytes = thresholdBytes
+                )
 
                 // Build deterministic chunk plan across all selected files.
                 val filePlans = selectedFiles.map { file ->
@@ -347,6 +353,12 @@ class TorrentUploadCoordinator(
                                     if (!isWholeFile) {
                                         ensureFreeSpace(chunkDir, range.size)
                                         sliceChunk(sourceFile, range.offset, range.size, chunkFile)
+                                    }
+                                    if (chunkFile.length() <= 0L) {
+                                        error("Sliced chunk $partName is empty (offset=${range.offset}, expected=${range.size})")
+                                    }
+                                    if (chunkFile.length() != range.size) {
+                                        error("Sliced chunk size mismatch for $partName: ${chunkFile.length()} != ${range.size}")
                                     }
                                     CrashLogger.info(
                                         TAG,
@@ -733,5 +745,21 @@ class TorrentUploadCoordinator(
             }
             return total
         }
+
+        /**
+         * Returns true only when a resumed task clearly used the old fixed-chunk layout
+         * (chunk 0 itself was uploaded at full [chunkSizeBytes], not [thresholdBytes]).
+         */
+        fun isLegacyFixedChunkLayout(
+            firstFileIndex: Int,
+            completedChunks: Set<ChunkRef>,
+            uploadedBytesCommitted: Long,
+            chunkSizeBytes: Long,
+            thresholdBytes: Long
+        ): Boolean =
+            completedChunks.isNotEmpty() &&
+                ChunkRef(firstFileIndex, 0) in completedChunks &&
+                thresholdBytes < chunkSizeBytes &&
+                uploadedBytesCommitted == completedChunks.size.toLong() * chunkSizeBytes
     }
 }
