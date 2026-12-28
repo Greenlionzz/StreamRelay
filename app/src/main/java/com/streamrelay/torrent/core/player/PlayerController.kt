@@ -14,8 +14,10 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.AudiobookDao
 import com.streamrelay.torrent.data.local.AudiobookEntity
+import com.streamrelay.torrent.data.local.UserPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +44,12 @@ data class PlayerState(
     val isBuffering: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val sleepTimerRemainingMs: Long = 0L,
+    val sleepAtTrackEnd: Boolean = false,
+    val skipSilenceEnabled: Boolean = false,
+    val volumeBoostEnabled: Boolean = false,
+    val skipBackSeconds: Int = UserPrefs.DEFAULT_SKIP_BACK_SEC,
+    val skipForwardSeconds: Int = UserPrefs.DEFAULT_SKIP_FORWARD_SEC,
+    val statusNotice: String? = null,
     val errorMessage: String? = null
 ) {
     val hasActiveItem: Boolean get() = currentBookId != null
@@ -52,19 +60,35 @@ data class PlayerState(
  */
 class PlayerController(
     private val context: Context,
-    private val audiobookDao: AudiobookDao
+    private val audiobookDao: AudiobookDao,
+    private val appPreferences: AppPreferences
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var tickerJob: Job? = null
     private var sleepEndMs: Long = 0L
+    private var sleepAtTrackEnd: Boolean = false
+    private var smartRewindEnabled: Boolean = true
 
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
     init {
         connect()
+        scope.launch {
+            appPreferences.prefs.collect { prefs ->
+                smartRewindEnabled = prefs.smartRewindEnabled
+                _state.update {
+                    it.copy(
+                        skipSilenceEnabled = prefs.skipSilenceEnabled,
+                        volumeBoostEnabled = prefs.volumeBoostEnabled,
+                        skipBackSeconds = prefs.skipBackSeconds,
+                        skipForwardSeconds = prefs.skipForwardSeconds
+                    )
+                }
+            }
+        }
     }
 
     private fun connect() {
@@ -93,9 +117,17 @@ class PlayerController(
             return
         }
 
-        _state.update { it.copy(errorMessage = null) }
         val startTrackIdx = (trackIndex ?: book.currentTrackIndex).coerceIn(0, tracks.lastIndex)
-        val startPosMs = (positionMs ?: book.positionMs).coerceAtLeast(0L)
+        val rawStartPosMs = (positionMs ?: book.positionMs).coerceAtLeast(0L)
+        val rewindMs = if (positionMs == null && trackIndex == null && smartRewindEnabled && book.lastPlayedAt != null && rawStartPosMs > 0L) {
+            SmartRewind.calculateRewindMs((System.currentTimeMillis() - book.lastPlayedAt).coerceAtLeast(0L))
+        } else {
+            0L
+        }
+        val startPosMs = (rawStartPosMs - rewindMs).coerceAtLeast(0L)
+        val notice = if (rewindMs > 0L) "Rewound ${SmartRewind.formatLabel(rewindMs)} to help you catch up" else null
+
+        _state.update { it.copy(errorMessage = null, statusNotice = notice) }
 
         scope.launch(Dispatchers.IO) {
             audiobookDao.updateProgress(
@@ -203,6 +235,7 @@ class PlayerController(
             {
                 runCatching { future.get() }.onSuccess { res ->
                     sleepEndMs = res.extras.getLong(AudiobookPlaybackService.EXTRA_SLEEP_END_MS, 0L)
+                    sleepAtTrackEnd = res.extras.getBoolean(AudiobookPlaybackService.EXTRA_SLEEP_AT_TRACK_END, false)
                     updateSleepRemaining()
                 }
             },
@@ -210,8 +243,18 @@ class PlayerController(
         )
     }
 
+    fun toggleSkipSilence() {
+        val next = !_state.value.skipSilenceEnabled
+        scope.launch { appPreferences.setSkipSilence(next) }
+    }
+
+    fun toggleVolumeBoost() {
+        val next = !_state.value.volumeBoostEnabled
+        scope.launch { appPreferences.setVolumeBoost(next) }
+    }
+
     fun clearError() {
-        _state.update { it.copy(errorMessage = null) }
+        _state.update { it.copy(errorMessage = null, statusNotice = null) }
     }
 
     fun release() {
@@ -244,6 +287,7 @@ class PlayerController(
             {
                 runCatching { future.get() }.onSuccess { res ->
                     sleepEndMs = res.extras.getLong(AudiobookPlaybackService.EXTRA_SLEEP_END_MS, 0L)
+                    sleepAtTrackEnd = res.extras.getBoolean(AudiobookPlaybackService.EXTRA_SLEEP_AT_TRACK_END, false)
                     updateSleepRemaining()
                 }
             },
@@ -265,8 +309,9 @@ class PlayerController(
     private fun updateSleepRemaining() {
         val rem = if (sleepEndMs > 0L) (sleepEndMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
         if (rem == 0L && sleepEndMs > 0L) sleepEndMs = 0L
-        if (_state.value.sleepTimerRemainingMs != rem) {
-            _state.update { it.copy(sleepTimerRemainingMs = rem) }
+        val current = _state.value
+        if (current.sleepTimerRemainingMs != rem || current.sleepAtTrackEnd != sleepAtTrackEnd) {
+            _state.update { it.copy(sleepTimerRemainingMs = rem, sleepAtTrackEnd = sleepAtTrackEnd) }
         }
     }
 

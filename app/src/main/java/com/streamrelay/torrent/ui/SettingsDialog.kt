@@ -45,6 +45,7 @@ fun SettingsDialog(
     prefs: UserPrefs,
     channels: List<ChannelEntity>,
     onSaveSources: (String, Boolean, String, Boolean, String) -> Unit,
+    onSavePlaybackSettings: (Boolean, Boolean, Boolean, Int, Int) -> Unit,
     onSelectDefaultChat: (Long) -> Unit,
     onRefreshChannels: () -> Unit,
     onCreateChannel: (String) -> Unit,
@@ -56,6 +57,11 @@ fun SettingsDialog(
     var exttoUrl by remember(prefs.exttoBaseUrl) { mutableStateOf(prefs.exttoBaseUrl) }
     var exttoEnabled by remember(prefs.exttoEnabled) { mutableStateOf(prefs.exttoEnabled) }
     var country by remember(prefs.discoverCountry) { mutableStateOf(prefs.discoverCountry) }
+    var smartRewind by remember(prefs.smartRewindEnabled) { mutableStateOf(prefs.smartRewindEnabled) }
+    var skipSilence by remember(prefs.skipSilenceEnabled) { mutableStateOf(prefs.skipSilenceEnabled) }
+    var volumeBoost by remember(prefs.volumeBoostEnabled) { mutableStateOf(prefs.volumeBoostEnabled) }
+    var skipBackSec by remember(prefs.skipBackSeconds) { mutableStateOf(prefs.skipBackSeconds) }
+    var skipForwardSec by remember(prefs.skipForwardSeconds) { mutableStateOf(prefs.skipForwardSeconds) }
     var newChannelTitle by remember { mutableStateOf("") }
 
     RelayBottomSheet(onDismiss = onDismiss) {
@@ -253,6 +259,127 @@ fun SettingsDialog(
                 }
             }
 
+            // Audiobook Playback
+            Surface(
+                color = RelayColors.SurfaceCard,
+                border = GlassBorder,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Audiobook Playback",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RelayColors.TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Smart Rewind on Resume", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Auto-rewinds 5s–30s based on pause duration (30s after 1 hr)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+                        Switch(
+                            checked = smartRewind,
+                            onCheckedChange = { smartRewind = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RelayColors.OnAmber,
+                                checkedTrackColor = RelayColors.Amber
+                            )
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Skip Silence", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Tightens long silent pauses during narration",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+                        Switch(
+                            checked = skipSilence,
+                            onCheckedChange = { skipSilence = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RelayColors.OnAmber,
+                                checkedTrackColor = RelayColors.Amber
+                            )
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Voice Boost (+6 dB)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Raises loudness for quiet audiobooks",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+                        Switch(
+                            checked = volumeBoost,
+                            onCheckedChange = { volumeBoost = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RelayColors.OnAmber,
+                                checkedTrackColor = RelayColors.Amber
+                            )
+                        )
+                    }
+                    Text(
+                        text = "Skip Back Interval",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RelayColors.TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(5, 10, 15, 30).forEach { sec ->
+                            RelayPillChip(
+                                label = "${sec}s",
+                                selected = skipBackSec == sec,
+                                onClick = { skipBackSec = sec },
+                                unselectedContainer = RelayColors.SurfaceHigh
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Skip Forward Interval",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RelayColors.TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(15, 30, 45, 60).forEach { sec ->
+                            RelayPillChip(
+                                label = "${sec}s",
+                                selected = skipForwardSec == sec,
+                                onClick = { skipForwardSec = sec },
+                                unselectedContainer = RelayColors.SurfaceHigh
+                            )
+                        }
+                    }
+                }
+            }
+
             // Account
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -277,6 +404,7 @@ fun SettingsDialog(
                 Button(
                     onClick = {
                         onSaveSources(abbUrl, abbEnabled, exttoUrl, exttoEnabled, country)
+                        onSavePlaybackSettings(smartRewind, skipSilence, volumeBoost, skipBackSec, skipForwardSec)
                         onDismiss()
                     },
                     shape = CircleShape,

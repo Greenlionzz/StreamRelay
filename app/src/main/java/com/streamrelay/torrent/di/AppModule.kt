@@ -60,7 +60,7 @@ val appModule = module {
     }
 
     single { ChannelLibrarySync(telegramClient = get(), audiobookDao = get()) }
-    single { PlayerController(context = androidContext(), audiobookDao = get()) }
+    single { PlayerController(context = androidContext(), audiobookDao = get(), appPreferences = get()) }
     single { DiscoverRepository() }
     single { AudiobookBaySource() }
     single { ExttoSource() }

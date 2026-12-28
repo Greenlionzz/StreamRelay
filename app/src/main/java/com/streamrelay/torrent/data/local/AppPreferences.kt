@@ -23,7 +23,12 @@ data class UserPrefs(
     val exttoBaseUrl: String = DEFAULT_EXTTO_URL,
     val abbEnabled: Boolean = true,
     val exttoEnabled: Boolean = true,
-    val discoverCountry: String = DEFAULT_COUNTRY
+    val discoverCountry: String = DEFAULT_COUNTRY,
+    val smartRewindEnabled: Boolean = true,
+    val skipSilenceEnabled: Boolean = false,
+    val volumeBoostEnabled: Boolean = false,
+    val skipBackSeconds: Int = DEFAULT_SKIP_BACK_SEC,
+    val skipForwardSeconds: Int = DEFAULT_SKIP_FORWARD_SEC
 ) {
     val hasCredentials: Boolean
         get() = apiId > 0 && apiHash.isNotBlank()
@@ -32,6 +37,8 @@ data class UserPrefs(
         const val DEFAULT_ABB_URL = "https://audiobookbay.lu"
         const val DEFAULT_EXTTO_URL = "https://extto.org"
         const val DEFAULT_COUNTRY = "us"
+        const val DEFAULT_SKIP_BACK_SEC = 15
+        const val DEFAULT_SKIP_FORWARD_SEC = 30
     }
 }
 
@@ -49,7 +56,12 @@ class AppPreferences(private val context: Context) {
             exttoBaseUrl = data[KEY_EXTTO_URL]?.takeIf { it.isNotBlank() } ?: UserPrefs.DEFAULT_EXTTO_URL,
             abbEnabled = data[KEY_ABB_ENABLED] ?: true,
             exttoEnabled = data[KEY_EXTTO_ENABLED] ?: true,
-            discoverCountry = data[KEY_COUNTRY]?.takeIf { it.isNotBlank() } ?: UserPrefs.DEFAULT_COUNTRY
+            discoverCountry = data[KEY_COUNTRY]?.takeIf { it.isNotBlank() } ?: UserPrefs.DEFAULT_COUNTRY,
+            smartRewindEnabled = data[KEY_SMART_REWIND] ?: true,
+            skipSilenceEnabled = data[KEY_SKIP_SILENCE] ?: false,
+            volumeBoostEnabled = data[KEY_VOLUME_BOOST] ?: false,
+            skipBackSeconds = (data[KEY_SKIP_BACK_SEC] ?: UserPrefs.DEFAULT_SKIP_BACK_SEC).coerceIn(5, 120),
+            skipForwardSeconds = (data[KEY_SKIP_FORWARD_SEC] ?: UserPrefs.DEFAULT_SKIP_FORWARD_SEC).coerceIn(5, 120)
         )
     }
 
@@ -88,6 +100,30 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun savePlaybackSettings(
+        smartRewindEnabled: Boolean,
+        skipSilenceEnabled: Boolean,
+        volumeBoostEnabled: Boolean,
+        skipBackSeconds: Int,
+        skipForwardSeconds: Int
+    ) {
+        context.streamRelayStore.edit {
+            it[KEY_SMART_REWIND] = smartRewindEnabled
+            it[KEY_SKIP_SILENCE] = skipSilenceEnabled
+            it[KEY_VOLUME_BOOST] = volumeBoostEnabled
+            it[KEY_SKIP_BACK_SEC] = skipBackSeconds.coerceIn(5, 120)
+            it[KEY_SKIP_FORWARD_SEC] = skipForwardSeconds.coerceIn(5, 120)
+        }
+    }
+
+    suspend fun setSkipSilence(enabled: Boolean) {
+        context.streamRelayStore.edit { it[KEY_SKIP_SILENCE] = enabled }
+    }
+
+    suspend fun setVolumeBoost(enabled: Boolean) {
+        context.streamRelayStore.edit { it[KEY_VOLUME_BOOST] = enabled }
+    }
+
     private companion object {
         val KEY_API_ID = intPreferencesKey("api_id")
         val KEY_API_HASH = stringPreferencesKey("api_hash")
@@ -100,5 +136,10 @@ class AppPreferences(private val context: Context) {
         val KEY_ABB_ENABLED = booleanPreferencesKey("abb_enabled")
         val KEY_EXTTO_ENABLED = booleanPreferencesKey("extto_enabled")
         val KEY_COUNTRY = stringPreferencesKey("discover_country")
+        val KEY_SMART_REWIND = booleanPreferencesKey("smart_rewind_enabled")
+        val KEY_SKIP_SILENCE = booleanPreferencesKey("skip_silence_enabled")
+        val KEY_VOLUME_BOOST = booleanPreferencesKey("volume_boost_enabled")
+        val KEY_SKIP_BACK_SEC = intPreferencesKey("skip_back_seconds")
+        val KEY_SKIP_FORWARD_SEC = intPreferencesKey("skip_forward_seconds")
     }
 }

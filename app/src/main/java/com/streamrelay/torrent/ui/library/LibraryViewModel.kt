@@ -110,6 +110,8 @@ class LibraryViewModel(
     fun previousTrack() = playerController.previousTrack()
     fun setSpeed(speed: Float) = playerController.setSpeed(speed)
     fun setSleepTimer(minutes: Int) = playerController.setSleepTimer(minutes)
+    fun toggleSkipSilence() = playerController.toggleSkipSilence()
+    fun toggleVolumeBoost() = playerController.toggleVolumeBoost()
 
     fun moveShelf(bookId: String, shelf: String) {
         viewModelScope.launch {

@@ -235,6 +235,22 @@ class MainViewModel(
         appPreferences.saveSources(abbBaseUrl, abbEnabled, exttoBaseUrl, exttoEnabled, discoverCountry)
     }
 
+    fun savePlaybackSettings(
+        smartRewindEnabled: Boolean,
+        skipSilenceEnabled: Boolean,
+        volumeBoostEnabled: Boolean,
+        skipBackSeconds: Int,
+        skipForwardSeconds: Int
+    ) = viewModelScope.launch {
+        appPreferences.savePlaybackSettings(
+            smartRewindEnabled = smartRewindEnabled,
+            skipSilenceEnabled = skipSilenceEnabled,
+            volumeBoostEnabled = volumeBoostEnabled,
+            skipBackSeconds = skipBackSeconds,
+            skipForwardSeconds = skipForwardSeconds
+        )
+    }
+
     fun addTorrent(
         sourceUri: String,
         isTorrentFile: Boolean,

@@ -94,6 +94,8 @@ import coil3.size.Precision
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import com.streamrelay.torrent.core.player.AudiobookPlaybackService
 
 @Composable
 fun LibraryScreen(
@@ -108,6 +110,8 @@ fun LibraryScreen(
     onPreviousTrack: () -> Unit,
     onSetSpeed: (Float) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
+    onToggleSkipSilence: () -> Unit,
+    onToggleVolumeBoost: () -> Unit,
     onMoveShelf: (String, String) -> Unit,
     onDeleteBook: (String) -> Unit,
     onDeleteBookFromChannel: (AudiobookEntity) -> Unit,
@@ -130,8 +134,8 @@ fun LibraryScreen(
         }
     }
 
-    LaunchedEffect(state.statusMessage, state.playerState.errorMessage) {
-        val msg = state.statusMessage ?: state.playerState.errorMessage
+    LaunchedEffect(state.statusMessage, state.playerState.errorMessage, state.playerState.statusNotice) {
+        val msg = state.statusMessage ?: state.playerState.errorMessage ?: state.playerState.statusNotice
         if (msg != null) {
             onShowMessage(msg)
             onConsumeMessage()
@@ -228,6 +232,8 @@ fun LibraryScreen(
                                 onPreviousTrack = onPreviousTrack,
                                 onSetSpeed = onSetSpeed,
                                 onSetSleepTimer = onSetSleepTimer,
+                                onToggleSkipSilence = onToggleSkipSilence,
+                                onToggleVolumeBoost = onToggleVolumeBoost,
                                 onAddBookmarkClick = { showBookmarkSheet = true }
                             )
                             }
@@ -509,6 +515,8 @@ private fun FullPlayerHeroCard(
     onPreviousTrack: () -> Unit,
     onSetSpeed: (Float) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
+    onToggleSkipSilence: () -> Unit,
+    onToggleVolumeBoost: () -> Unit,
     onAddBookmarkClick: () -> Unit
 ) {
     var dragging by remember { mutableStateOf(false) }
@@ -645,14 +653,16 @@ private fun FullPlayerHeroCard(
                     IconButton(onClick = onPreviousTrack) {
                         Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track")
                     }
-                    IconButton(onClick = { onSkipBy(-15_000L) }) {
+                    val backSec = playerState.skipBackSeconds
+                    val fwdSec = playerState.skipForwardSeconds
+                    IconButton(onClick = { onSkipBy(-backSec * 1_000L) }) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Filled.Replay,
-                                contentDescription = "Back 15s",
+                                contentDescription = "Back ${backSec}s",
                                 modifier = Modifier.size(34.dp)
                             )
-                            Text("15", fontSize = 9.sp, modifier = Modifier.padding(top = 3.dp))
+                            Text(backSec.toString(), fontSize = 9.sp, modifier = Modifier.padding(top = 3.dp))
                         }
                     }
                     FilledIconButton(
@@ -677,12 +687,23 @@ private fun FullPlayerHeroCard(
                             )
                         }
                     }
-                    IconButton(onClick = { onSkipBy(30_000L) }) {
-                        Icon(
-                            Icons.Filled.Forward30,
-                            contentDescription = "Forward 30s",
-                            modifier = Modifier.size(34.dp)
-                        )
+                    IconButton(onClick = { onSkipBy(fwdSec * 1_000L) }) {
+                        if (fwdSec == 30) {
+                            Icon(
+                                Icons.Filled.Forward30,
+                                contentDescription = "Forward 30s",
+                                modifier = Modifier.size(34.dp)
+                            )
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.Replay,
+                                    contentDescription = "Forward ${fwdSec}s",
+                                    modifier = Modifier.size(34.dp).graphicsLayer { scaleX = -1f }
+                                )
+                                Text(fwdSec.toString(), fontSize = 9.sp, modifier = Modifier.padding(top = 3.dp))
+                            }
+                        }
                     }
                     IconButton(onClick = onNextTrack) {
                         Icon(Icons.Filled.SkipNext, contentDescription = "Next track")
@@ -690,25 +711,47 @@ private fun FullPlayerHeroCard(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                 ) {
                     PlayerMenuChip(
                         label = "Speed ${playerState.playbackSpeed}×",
                         active = kotlin.math.abs(playerState.playbackSpeed - 1f) >= 0.05f,
-                        options = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f).map { it to "${it}×" },
+                        options = listOf(0.75f, 0.9f, 1.0f, 1.1f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f).map { it to "${it}×" },
                         onSelect = onSetSpeed
                     )
-                    val sleeping = playerState.sleepTimerRemainingMs > 0L
+                    val sleeping = playerState.sleepTimerRemainingMs > 0L || playerState.sleepAtTrackEnd
+                    val sleepLabel = when {
+                        playerState.sleepAtTrackEnd -> "Sleep: track end"
+                        playerState.sleepTimerRemainingMs > 0L -> "Sleep ${formatTimestamp(playerState.sleepTimerRemainingMs)}"
+                        else -> "Sleep off"
+                    }
                     PlayerMenuChip(
-                        label = if (sleeping) {
-                            "Sleep ${formatTimestamp(playerState.sleepTimerRemainingMs)}"
-                        } else {
-                            "Sleep off"
-                        },
+                        label = sleepLabel,
                         active = sleeping,
-                        options = listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 45 to "45 min", 60 to "60 min"),
+                        options = listOf(
+                            0 to "Off",
+                            15 to "15 min",
+                            30 to "30 min",
+                            45 to "45 min",
+                            60 to "60 min",
+                            AudiobookPlaybackService.SLEEP_END_OF_TRACK to "End of track"
+                        ),
                         onSelect = onSetSleepTimer
+                    )
+                    RelayPillChip(
+                        label = "Skip silence",
+                        selected = playerState.skipSilenceEnabled,
+                        onClick = onToggleSkipSilence,
+                        unselectedContainer = RelayColors.SurfaceHigh
+                    )
+                    RelayPillChip(
+                        label = "Boost",
+                        selected = playerState.volumeBoostEnabled,
+                        onClick = onToggleVolumeBoost,
+                        unselectedContainer = RelayColors.SurfaceHigh
                     )
                 }
             }
