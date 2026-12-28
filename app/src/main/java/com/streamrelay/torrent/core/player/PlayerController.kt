@@ -188,6 +188,27 @@ class PlayerController(
 
     fun pause() = withController { mc -> mc.pause() }
 
+    /** Pauses playback (so progress persists), stops streaming, clears the queue, and dismisses the mini player. */
+    fun stopAndClose() = withController { mc ->
+        mc.pause()
+        mc.stop()
+        mc.clearMediaItems()
+        sleepEndMs = 0L
+        sleepAtTrackEnd = false
+        syncFromController(mc)
+        _state.update {
+            it.copy(
+                currentBookId = null,
+                isPlaying = false,
+                isBuffering = false,
+                sleepTimerRemainingMs = 0L,
+                sleepAtTrackEnd = false,
+                errorMessage = null,
+                statusNotice = null
+            )
+        }
+    }
+
     fun seekTo(positionMs: Long) = withController { mc ->
         mc.seekTo(positionMs.coerceAtLeast(0L))
         syncFromController(mc)

@@ -104,6 +104,7 @@ class LibraryViewModel(
     }
 
     fun togglePlayPause() = playerController.togglePlayPause()
+    fun stopAndClosePlayer() = playerController.stopAndClose()
     fun seekTo(positionMs: Long) = playerController.seekTo(positionMs)
     fun skipBy(deltaMs: Long) = playerController.skipBy(deltaMs)
     fun nextTrack() = playerController.nextTrack()

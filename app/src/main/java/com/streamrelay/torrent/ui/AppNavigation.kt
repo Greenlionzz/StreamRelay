@@ -29,11 +29,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,6 +46,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -67,12 +73,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.player.PlayerState
@@ -85,6 +93,7 @@ import com.streamrelay.torrent.ui.library.LibraryScreen
 import com.streamrelay.torrent.ui.library.LibraryShelfTab
 import com.streamrelay.torrent.ui.library.LibraryViewModel
 import com.streamrelay.torrent.ui.library.PlayerBackdrop
+import com.streamrelay.torrent.ui.library.formatTimestamp
 import com.streamrelay.torrent.ui.rss.RssScreen
 import com.streamrelay.torrent.ui.rss.RssViewModel
 import com.streamrelay.torrent.ui.theme.CoverImage
@@ -540,11 +549,16 @@ fun StreamRelayAppNav(
                             ) {
                                 MiniPlayerBar(
                                     playerState = libraryState.playerState,
+                                    showTrackSkip = true,
                                     onOpenPlayer = {
                                         libraryTab = LibraryShelfTab.NOW_PLAYING
                                         currentTab = AppTab.LIBRARY
                                     },
-                                    onTogglePlayPause = libraryViewModel::togglePlayPause
+                                    onTogglePlayPause = libraryViewModel::togglePlayPause,
+                                    onSkipBy = libraryViewModel::skipBy,
+                                    onPreviousTrack = libraryViewModel::previousTrack,
+                                    onNextTrack = libraryViewModel::nextTrack,
+                                    onClose = libraryViewModel::stopAndClosePlayer
                                 )
                             }
                         }
@@ -607,11 +621,16 @@ fun StreamRelayAppNav(
                             ) {
                                 MiniPlayerBar(
                                     playerState = libraryState.playerState,
+                                    showTrackSkip = false,
                                     onOpenPlayer = {
                                         libraryTab = LibraryShelfTab.NOW_PLAYING
                                         currentTab = AppTab.LIBRARY
                                     },
-                                    onTogglePlayPause = libraryViewModel::togglePlayPause
+                                    onTogglePlayPause = libraryViewModel::togglePlayPause,
+                                    onSkipBy = libraryViewModel::skipBy,
+                                    onPreviousTrack = libraryViewModel::previousTrack,
+                                    onNextTrack = libraryViewModel::nextTrack,
+                                    onClose = libraryViewModel::stopAndClosePlayer
                                 )
                             }
                         }
@@ -660,37 +679,55 @@ fun StreamRelayAppNav(
 @Composable
 private fun MiniPlayerBar(
     playerState: PlayerState,
+    showTrackSkip: Boolean,
     onOpenPlayer: () -> Unit,
-    onTogglePlayPause: () -> Unit
+    onTogglePlayPause: () -> Unit,
+    onSkipBy: (Long) -> Unit,
+    onPreviousTrack: () -> Unit,
+    onNextTrack: () -> Unit,
+    onClose: () -> Unit
 ) {
     val progress = if (playerState.durationMs > 0L) {
         (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val backSec = playerState.skipBackSeconds
+    val fwdSec = playerState.skipForwardSeconds
+    val subtitle = when {
+        playerState.isBuffering -> "Buffering…"
+        playerState.durationMs > 0L -> {
+            val remaining = (playerState.durationMs - playerState.positionMs).coerceAtLeast(0L)
+            "${formatTimestamp(playerState.positionMs)} · -${formatTimestamp(remaining)}"
+        }
+        else -> playerState.currentTrackTitle.ifBlank { playerState.currentBookAuthor }
+    }
+    val subtitleColor = if (playerState.isBuffering) RelayColors.Amber else RelayColors.TextSecondary
 
     Surface(
-        color = RelayColors.SurfaceHigh,
+        color = RelayColors.SurfaceLow,
         border = GlassBorder,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onOpenPlayer)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 CoverImage(
                     url = playerState.currentCoverUrl,
                     contentDescription = playerState.currentBookTitle,
-                    cornerRadius = 10.dp,
+                    cornerRadius = 11.dp,
                     iconSize = 20.dp,
-                    modifier = Modifier.size(42.dp)
+                    decodeSizePx = 180,
+                    modifier = Modifier.size(44.dp)
                 )
+                Spacer(Modifier.width(4.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = playerState.currentBookTitle.ifBlank { "Audiobook" },
@@ -700,24 +737,125 @@ private fun MiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = playerState.currentTrackTitle.ifBlank { playerState.currentBookAuthor },
+                        text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = RelayColors.TextSecondary,
+                        color = subtitleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                if (showTrackSkip && playerState.trackCount > 1) {
+                    IconButton(
+                        onClick = onPreviousTrack,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipPrevious,
+                            contentDescription = "Previous track",
+                            tint = RelayColors.TextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { onSkipBy(-backSec * 1_000L) },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Replay,
+                            contentDescription = "Back ${backSec}s",
+                            tint = RelayColors.TextPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = backSec.toString(),
+                            fontSize = 7.sp,
+                            color = RelayColors.TextPrimary,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
+
                 FilledTonalIconButton(
                     onClick = onTogglePlayPause,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = RelayColors.Amber,
                         contentColor = RelayColors.OnAmber
                     ),
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    if (playerState.isBuffering && !playerState.isPlaying) {
+                        CircularProgressIndicator(
+                            color = RelayColors.OnAmber,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            if (playerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { onSkipBy(fwdSec * 1_000L) },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    if (fwdSec == 30) {
+                        Icon(
+                            Icons.Filled.Forward30,
+                            contentDescription = "Forward 30s",
+                            tint = RelayColors.TextPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.Replay,
+                                contentDescription = "Forward ${fwdSec}s",
+                                tint = RelayColors.TextPrimary,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer { scaleX = -1f }
+                            )
+                            Text(
+                                text = fwdSec.toString(),
+                                fontSize = 7.sp,
+                                color = RelayColors.TextPrimary,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (showTrackSkip && playerState.trackCount > 1) {
+                    IconButton(
+                        onClick = onNextTrack,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = "Next track",
+                            tint = RelayColors.TextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
-                        if (playerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (playerState.isPlaying) "Pause" else "Play"
+                        Icons.Filled.Close,
+                        contentDescription = "Close player",
+                        tint = RelayColors.TextTertiary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
