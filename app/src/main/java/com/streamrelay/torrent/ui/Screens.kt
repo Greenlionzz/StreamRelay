@@ -329,7 +329,8 @@ internal fun TorrentTaskCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val status = live?.status ?: TorrentPipelineStatus.fromStored(task.status)
     val total = maxOf(task.totalSizeBytes, live?.totalSizeBytes ?: 0L)
@@ -343,6 +344,9 @@ internal fun TorrentTaskCard(
 
     val dlFraction = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
     val ulFraction = if (total > 0L) (uploaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+    val isCompleted = status == TorrentPipelineStatus.COMPLETED
+    val dlTrackColor = if (isCompleted) RelayColors.Emerald.copy(alpha = 0.72f) else RelayColors.Amber
+    val ulTrackColor = if (isCompleted) RelayColors.Emerald.copy(alpha = 0.72f) else RelayColors.Cyan
     val statusLabel = if (status == TorrentPipelineStatus.BUFFERING) {
         "Buffering to ${task.thresholdPercent}%"
     } else {
@@ -358,9 +362,8 @@ internal fun TorrentTaskCard(
 
     Surface(
         color = RelayColors.SurfaceCard,
-        border = GlassBorder,
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -377,9 +380,10 @@ internal fun TorrentTaskCard(
                     CoverImage(
                         url = coverUrl,
                         contentDescription = task.name,
-                        cornerRadius = 10.dp,
+                        cornerRadius = 8.dp,
                         iconSize = 20.dp,
-                        modifier = Modifier.size(width = 44.dp, height = 58.dp)
+                        showBorder = false,
+                        modifier = Modifier.size(width = 44.dp, height = 56.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -404,7 +408,7 @@ internal fun TorrentTaskCard(
                                 containerColor = RelayColors.SurfaceHigh,
                                 contentColor = RelayColors.TextSecondary
                             ),
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(Icons.Filled.Delete, contentDescription = "Remove", modifier = Modifier.size(18.dp))
                         }
@@ -416,9 +420,9 @@ internal fun TorrentTaskCard(
                                     containerColor = RelayColors.Amber,
                                     contentColor = RelayColors.OnAmber
                                 ),
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(44.dp)
                             ) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = "Resume", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.PlayArrow, contentDescription = "Resume", modifier = Modifier.size(20.dp))
                             }
                         } else {
                             FilledTonalIconButton(
@@ -427,12 +431,12 @@ internal fun TorrentTaskCard(
                                     containerColor = RelayColors.SurfaceHigh,
                                     contentColor = RelayColors.TextPrimary
                                 ),
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(44.dp)
                             ) {
-                                Icon(Icons.Filled.Pause, contentDescription = "Pause", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.Pause, contentDescription = "Pause", modifier = Modifier.size(20.dp))
                             }
                         }
-                        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onCancel, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 Icons.Filled.Close,
                                 contentDescription = "Cancel",
@@ -444,8 +448,8 @@ internal fun TorrentTaskCard(
                 }
             }
 
-            // Torrent Download track (Amber)
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // Torrent Download track
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -459,14 +463,14 @@ internal fun TorrentTaskCard(
                     val peerText = if (peers > 0) " · $peers peers" else ""
                     Text(
                         text = "${(dlFraction * 100).toInt()}%$speedText$peerText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RelayColors.Amber
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (isCompleted) RelayColors.TextSecondary else RelayColors.Amber
                     )
                 }
                 RelayProgressBar(
                     progress = dlFraction,
-                    color = RelayColors.Amber,
-                    height = 7.dp
+                    color = dlTrackColor,
+                    height = 6.dp
                 )
                 val contiguous = maxOf(task.contiguousBytes, live?.contiguousBytes ?: 0L)
                 val dlSubText = if (!status.isTerminal && contiguous < downloaded) {
@@ -476,13 +480,13 @@ internal fun TorrentTaskCard(
                 }
                 Text(
                     text = dlSubText,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = RelayColors.TextTertiary
                 )
             }
 
-            // Telegram Upload track (Cyan)
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // Telegram Upload track
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -495,14 +499,14 @@ internal fun TorrentTaskCard(
                     val speedText = if (ulSpeed > 0) " · ${ByteFormat.speed(ulSpeed)}" else ""
                     Text(
                         text = "${(ulFraction * 100).toInt()}%$speedText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RelayColors.Cyan
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (isCompleted) RelayColors.TextSecondary else RelayColors.Cyan
                     )
                 }
                 RelayProgressBar(
                     progress = ulFraction,
-                    color = RelayColors.Cyan,
-                    height = 7.dp
+                    color = ulTrackColor,
+                    height = 6.dp
                 )
                 val triggerText = if (uploaded == 0L && total > 0L && !status.isTerminal) {
                     val byPct = (total * task.thresholdPercent.toLong()) / 100L
@@ -513,7 +517,7 @@ internal fun TorrentTaskCard(
                 }
                 Text(
                     text = "${ByteFormat.bytes(uploaded)} / ${ByteFormat.bytes(total)}$triggerText",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = RelayColors.TextTertiary
                 )
             }
@@ -529,7 +533,7 @@ internal fun TorrentTaskCard(
                         color = RelayColors.Coral,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2,
-                        modifier = Modifier.padding(10.dp)
+                        modifier = Modifier.padding(12.dp)
                     )
                 }
             }

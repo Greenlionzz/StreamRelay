@@ -37,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -54,16 +55,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.streamrelay.torrent.data.local.RssItemEntity
 import com.streamrelay.torrent.ui.theme.CoverImage
+import com.streamrelay.torrent.ui.theme.LocalFloatingBottomInset
 import com.streamrelay.torrent.ui.theme.RelayBadgePill
+import com.streamrelay.torrent.ui.theme.RelayBottomSheet
 import com.streamrelay.torrent.ui.theme.RelayColors
+import com.streamrelay.torrent.ui.theme.RelayEmptyState
 import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayTextField
+import com.streamrelay.torrent.ui.theme.tabular
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.streamrelay.torrent.ui.theme.GlassBorder
-import com.streamrelay.torrent.ui.theme.RelayBottomSheet
-import com.streamrelay.torrent.ui.theme.RelayEmptyState
 
 @Composable
 fun RssScreen(
@@ -80,6 +82,8 @@ fun RssScreen(
 ) {
     var showAddSheet by remember { mutableStateOf(false) }
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
+    val bottomInset = LocalFloatingBottomInset.current
+    val showSourceBadge = state.feeds.size > 1
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -99,37 +103,37 @@ fun RssScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Single compact toolbar row — avoids duplicating the TopAppBar "RSS" title.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = "RSS Feeds",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = RelayColors.TextPrimary
-                )
-                Text(
-                    text = "${state.feeds.size} subscribed · ${state.items.size} items",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = RelayColors.TextTertiary
-                )
-            }
+            Text(
+                text = "${state.feeds.size} subscribed · ${state.items.size} items",
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = RelayColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (state.isRefreshing) {
-                    CircularProgressIndicator(
-                        color = RelayColors.Amber,
-                        modifier = Modifier
-                            .padding(end = 6.dp)
-                            .size(20.dp),
-                        strokeWidth = 2.dp
-                    )
+                    Box(
+                        modifier = Modifier.size(40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = RelayColors.Amber,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
                 } else {
                     FilledTonalIconButton(
                         onClick = onRefreshAll,
@@ -137,19 +141,21 @@ fun RssScreen(
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = RelayColors.SurfaceCard,
                             contentColor = RelayColors.TextPrimary
-                        )
+                        ),
+                        modifier = Modifier.size(40.dp)
                     ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh feeds")
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh feeds", modifier = Modifier.size(20.dp))
                     }
                 }
                 FilledTonalButton(
                     onClick = { showAddSheet = true },
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = RelayColors.Amber,
                         contentColor = RelayColors.OnAmber
                     ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.height(40.dp)
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -179,14 +185,19 @@ fun RssScreen(
                             feed.lastError?.let { onShowMessage("${feed.title}: $it") }
                         },
                         trailingContent = {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = "Remove feed",
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .clickable { onDeleteFeed(feed.id) }
-                            )
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Remove feed",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     )
                 }
@@ -197,7 +208,7 @@ fun RssScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(24.dp),
+                    .padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
                 contentAlignment = Alignment.Center
             ) {
                 RelayEmptyState(
@@ -208,9 +219,9 @@ fun RssScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 360.dp),
+                columns = GridCells.Adaptive(minSize = 328.dp),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomInset),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -218,6 +229,7 @@ fun RssScreen(
                     RssItemCard(
                         item = item,
                         dateLabel = dateFormat.format(Date(item.publishedAt)),
+                        showSourceBadge = showSourceBadge,
                         isResolving = state.resolvingItemId == item.id,
                         onTransfer = { onTransferItem(item) },
                         onSearchSources = { onSearchSources(item) },
@@ -235,7 +247,7 @@ fun RssScreen(
                             FilledTonalButton(
                                 enabled = !state.isLoadingMore && !state.isRefreshing,
                                 onClick = onLoadMore,
-                                shape = CircleShape,
+                                shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = RelayColors.SurfaceHigh,
                                     contentColor = RelayColors.TextPrimary
@@ -249,7 +261,7 @@ fun RssScreen(
                                         strokeWidth = 2.dp
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Loading more…")
+                                    Text("Loading more")
                                 } else {
                                     Text("Load More")
                                 }
@@ -266,6 +278,7 @@ fun RssScreen(
 private fun RssItemCard(
     item: RssItemEntity,
     dateLabel: String,
+    showSourceBadge: Boolean,
     isResolving: Boolean,
     onTransfer: () -> Unit,
     onSearchSources: () -> Unit,
@@ -273,15 +286,14 @@ private fun RssItemCard(
 ) {
     Surface(
         color = RelayColors.SurfaceCard,
-        border = GlassBorder,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -291,13 +303,14 @@ private fun RssItemCard(
                 CoverImage(
                     url = item.coverUrl,
                     contentDescription = item.title,
-                    cornerRadius = 12.dp,
-                    iconSize = 26.dp,
-                    modifier = Modifier.size(width = 92.dp, height = 132.dp)
+                    cornerRadius = 10.dp,
+                    iconSize = 24.dp,
+                    showBorder = false,
+                    modifier = Modifier.size(width = 80.dp, height = 112.dp)
                 )
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = item.title,
@@ -306,119 +319,130 @@ private fun RssItemCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val sub = listOfNotNull(item.author?.takeIf { it.isNotBlank() }, dateLabel)
-                        .joinToString(" · ")
+                    val meta = listOfNotNull(
+                        item.author?.takeIf { it.isNotBlank() },
+                        dateLabel
+                    ).joinToString(" · ")
                     Text(
-                        text = sub,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall.tabular(),
                         color = RelayColors.TextTertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (!item.magnetUri.isNullOrBlank()) {
-                            RelayBadgePill(
-                                text = "Magnet",
-                                containerColor = RelayColors.EmeraldSoft,
-                                contentColor = RelayColors.Emerald
-                            )
-                        } else if (item.isAbbDetailLink) {
-                            RelayBadgePill(
-                                text = "ABB",
-                                containerColor = RelayColors.AmberSoft,
-                                contentColor = RelayColors.Amber
-                            )
+                    val hasPills = !item.magnetUri.isNullOrBlank() ||
+                        (showSourceBadge && item.isAbbDetailLink) ||
+                        item.formatTag != null ||
+                        item.bitrateTag != null
+                    if (hasPills) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (!item.magnetUri.isNullOrBlank()) {
+                                RelayBadgePill(
+                                    text = "Magnet",
+                                    containerColor = RelayColors.EmeraldSoft,
+                                    contentColor = RelayColors.Emerald
+                                )
+                            } else if (showSourceBadge && item.isAbbDetailLink) {
+                                RelayBadgePill(
+                                    text = "ABB",
+                                    containerColor = RelayColors.AmberSoft,
+                                    contentColor = RelayColors.Amber
+                                )
+                            }
+                            item.formatTag?.let { RelayBadgePill(it) }
+                            item.bitrateTag?.let { RelayBadgePill(it) }
                         }
-                        item.formatTag?.let { RelayBadgePill(it) }
-                        item.bitrateTag?.let { RelayBadgePill(it) }
                     }
                     item.summary?.takeIf { it.isNotBlank() }?.let {
                         Text(
                             text = it,
                             style = MaterialTheme.typography.bodySmall,
                             color = RelayColors.TextSecondary,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
                         )
                     }
                 }
             }
 
+            // Roomy, mobile-safe action bar — max 1 primary + 1 secondary text button + icon search.
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalButton(
+                FilledTonalIconButton(
                     onClick = onSaveWantToRead,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.filledTonalButtonColors(
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = RelayColors.SurfaceHigh,
-                        contentColor = RelayColors.TextPrimary
+                        contentColor = RelayColors.TextSecondary
                     ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(34.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Want", style = MaterialTheme.typography.labelMedium)
+                    Icon(
+                        Icons.Filled.BookmarkAdd,
+                        contentDescription = "Save to Want to Read",
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
 
                 if (item.canTransferDirectly) {
-                    FilledTonalButton(
+                    IconButton(
                         onClick = onSearchSources,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = RelayColors.SurfaceHigh,
-                            contentColor = RelayColors.TextSecondary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.height(34.dp)
+                        modifier = Modifier.size(40.dp)
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Find", style = MaterialTheme.typography.labelMedium)
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = "Find alternate sources",
+                            tint = RelayColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
+                    Spacer(Modifier.weight(1f))
                     Button(
                         enabled = !isResolving,
                         onClick = onTransfer,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = RelayColors.Amber,
                             contentColor = RelayColors.OnAmber
                         ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.height(40.dp)
                     ) {
                         if (isResolving) {
                             CircularProgressIndicator(
                                 color = RelayColors.OnAmber,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
-                        Spacer(Modifier.width(4.dp))
-                        Text("Transfer", style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Transfer", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
                 } else {
+                    Spacer(Modifier.weight(1f))
                     Button(
                         onClick = onSearchSources,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = RelayColors.Amber,
                             contentColor = RelayColors.OnAmber
                         ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.height(40.dp)
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Find Magnet", style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Find Magnet", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
                 }
             }

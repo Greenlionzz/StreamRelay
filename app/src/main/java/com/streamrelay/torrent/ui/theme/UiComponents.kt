@@ -1,8 +1,10 @@
 package com.streamrelay.torrent.ui.theme
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -26,10 +29,10 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.VisualTransformation
@@ -91,7 +94,7 @@ fun RelayTextField(
     )
 }
 
-/** Borderless tonal pill chip with smooth selected-state color transition. */
+/** Borderless tonal pill chip with instant press feedback and unified ease-out color swap. */
 @Composable
 fun RelayPillChip(
     label: String,
@@ -104,12 +107,15 @@ fun RelayPillChip(
     unselectedContainer: Color = RelayColors.SurfaceCard,
     unselectedContent: Color = RelayColors.TextSecondary
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     val bg by animateColorAsState(
         targetValue = if (selected) selectedContainer else unselectedContainer,
+        animationSpec = tween(durationMillis = RelayMotion.StateMs, easing = RelayMotion.EaseOut),
         label = "chip_bg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) selectedContent else unselectedContent,
+        animationSpec = tween(durationMillis = RelayMotion.StateMs, easing = RelayMotion.EaseOut),
         label = "chip_fg"
     )
     Surface(
@@ -118,18 +124,21 @@ fun RelayPillChip(
         shape = CircleShape,
         border = if (selected) null else GlassBorder,
         modifier = modifier
+            .pressFeedback(interactionSource, pressedScale = 0.96f)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(
-                start = 14.dp,
-                end = if (trailingContent != null) 8.dp else 14.dp,
-                top = 8.dp,
-                bottom = 8.dp
-            ),
+            modifier = Modifier
+                .heightIn(min = 36.dp)
+                .padding(
+                    start = 16.dp,
+                    end = if (trailingContent != null) 8.dp else 16.dp,
+                    top = 8.dp,
+                    bottom = 8.dp
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = label,
@@ -142,7 +151,7 @@ fun RelayPillChip(
     }
 }
 
-/** Soft borderless tinted capsule badge for metadata (e.g. M4B, 128 Kbps, status). */
+/** Quiet rounded metadata badge (e.g. M4B, 128 Kbps, status). */
 @Composable
 fun RelayBadgePill(
     text: String,
@@ -153,7 +162,7 @@ fun RelayBadgePill(
     Surface(
         color = containerColor,
         contentColor = contentColor,
-        shape = CircleShape,
+        shape = RoundedCornerShape(6.dp),
         modifier = modifier
     ) {
         Text(
@@ -161,18 +170,18 @@ fun RelayBadgePill(
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
 }
 
-/** Smooth rounded linear progress bar without M3 Expressive stop dots or gaps. */
+/** Flat, crisp rounded linear progress bar — no hue gradients or M3 stop dots. */
 @Composable
 fun RelayProgressBar(
     progress: Float,
     color: Color = RelayColors.Amber,
     trackColor: Color = RelayColors.SurfaceHighest,
-    height: Dp = 7.dp,
+    height: Dp = 6.dp,
     modifier: Modifier = Modifier
 ) {
     val clamped = progress.coerceIn(0f, 1f)
@@ -189,11 +198,7 @@ fun RelayProgressBar(
                     .fillMaxHeight()
                     .fillMaxWidth(clamped.coerceAtLeast(0.015f))
                     .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(color.copy(alpha = 0.85f), color)
-                        )
-                    )
+                    .background(color)
             )
         }
     }
@@ -261,3 +266,4 @@ fun SheetDragHandle(modifier: Modifier = Modifier) {
             .background(RelayColors.SurfaceHighest)
     )
 }
+

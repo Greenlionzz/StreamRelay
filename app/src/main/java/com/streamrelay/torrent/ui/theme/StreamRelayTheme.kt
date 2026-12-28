@@ -18,33 +18,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * StreamRelay Obsidian + Warm Amber palette, frosted glass edition.
- * Surfaces are translucent white tints over [glassBackground], edged with [GlassBorder].
+ * StreamRelay flat Obsidian + Graphite + Warm Amber palette.
+ * Depth comes strictly from solid surface steps — zero frosted glass or radial glows on main.
  */
 object RelayColors {
-    val Obsidian = Color(0xFF0B0C10)
-    val SurfaceBase = Color(0xFF0F1117)
-    val SurfaceLow = Color(0xF2141824)
-    val SurfaceCard = Color(0x14FFFFFF)
-    val SurfaceHigh = Color(0x1FFFFFFF)
-    val SurfaceHighest = Color(0x2EFFFFFF)
+    val Obsidian = Color(0xFF0E0F12)
+    val SurfaceBase = Color(0xFF121318)
+    val SurfaceLow = Color(0xFF16181E)
+    val SurfaceCard = Color(0xFF1A1C23)
+    val SurfaceHigh = Color(0xFF23262F)
+    val SurfaceHighest = Color(0xFF2D313C)
 
     val Amber = Color(0xFFF5A623)
-    val AmberSoft = Color(0x2EF5A623)
+    val AmberSoft = Color(0x28F5A623)
     val OnAmber = Color(0xFF1C1200)
 
     val Cyan = Color(0xFF38BDF8)
-    val CyanSoft = Color(0x2638BDF8)
+    val CyanSoft = Color(0x2438BDF8)
 
     val Emerald = Color(0xFF34D399)
-    val EmeraldSoft = Color(0x2634D399)
+    val EmeraldSoft = Color(0x2434D399)
 
     val Coral = Color(0xFFF87171)
-    val CoralSoft = Color(0x26F87171)
+    val CoralSoft = Color(0x24F87171)
 
-    val TextPrimary = Color(0xFFF3F4F6)
-    val TextSecondary = Color(0xFFB4BBCA)
-    val TextTertiary = Color(0xFF8089A0)
+    val FloatingSurface = Color(0xFF20232C)
+    val FloatingHairline = Color(0x14FFFFFF)
+
+    val TextPrimary = Color(0xFFEDEDEF)
+    val TextSecondary = Color(0xFFA9B0C0)
+    val TextTertiary = Color(0xFF7B8498)
 }
 
 private val StreamRelayColorScheme = darkColorScheme(
@@ -84,25 +87,26 @@ private val StreamRelayTypography = Typography(
     headlineSmall = TextStyle(
         fontSize = 24.sp,
         lineHeight = 30.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.5).sp
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.25).sp
     ),
     titleLarge = TextStyle(
-        fontSize = 21.sp,
-        lineHeight = 27.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.3).sp
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.15).sp
     ),
     titleMedium = TextStyle(
         fontSize = 16.sp,
         lineHeight = 22.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.1).sp
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.sp
     ),
     titleSmall = TextStyle(
         fontSize = 14.sp,
-        lineHeight = 19.sp,
-        fontWeight = FontWeight.SemiBold
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.sp
     ),
     bodyMedium = TextStyle(
         fontSize = 14.sp,
@@ -110,14 +114,14 @@ private val StreamRelayTypography = Typography(
         fontWeight = FontWeight.Normal
     ),
     bodySmall = TextStyle(
-        fontSize = 12.5.sp,
-        lineHeight = 17.5.sp,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
         fontWeight = FontWeight.Normal
     ),
     labelLarge = TextStyle(
-        fontSize = 13.5.sp,
+        fontSize = 14.sp,
         lineHeight = 18.sp,
-        fontWeight = FontWeight.SemiBold
+        fontWeight = FontWeight.Medium
     ),
     labelMedium = TextStyle(
         fontSize = 12.sp,
@@ -129,9 +133,12 @@ private val StreamRelayTypography = Typography(
         fontSize = 11.sp,
         lineHeight = 14.sp,
         fontWeight = FontWeight.Medium,
-        letterSpacing = 0.2.sp
+        letterSpacing = 0.15.sp
     )
 )
+
+/** Apply tabular lining numerals so ticking timestamps, speeds, and sizes never jitter horizontally. */
+fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
 
 private val StreamRelayShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
