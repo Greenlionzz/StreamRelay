@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -493,23 +494,32 @@ private fun FullPlayerHeroCard(
                 }
 
                 Column {
+                    val safeDuration = duration.toFloat().coerceAtLeast(1f)
+                    val sliderState = remember {
+                        SliderState(value = (shownPos.toFloat() / safeDuration).coerceIn(0f, 1f))
+                    }
+                    LaunchedEffect(shownPos, safeDuration, dragging) {
+                        if (!dragging) {
+                            sliderState.value = (shownPos.toFloat() / safeDuration).coerceIn(0f, 1f)
+                        }
+                    }
                     Slider(
-                        value = shownPos.toFloat(),
-                        onValueChange = {
+                        state = sliderState,
+                        onValueChange = { fraction ->
                             dragging = true
-                            dragPos = it
+                            dragPos = fraction * safeDuration
+                            sliderState.value = fraction
                         },
                         onValueChangeFinished = {
                             onSeekTo(dragPos.toLong())
                             dragging = false
                         },
-                        valueRange = 0f..duration.toFloat(),
                         thumb = {
                             Box(Modifier.size(16.dp).clip(CircleShape).background(RelayColors.Amber))
                         },
                         track = {
                             RelayProgressBar(
-                                progress = shownPos.toFloat() / duration.toFloat(),
+                                progress = sliderState.value.coerceIn(0f, 1f),
                                 color = RelayColors.Amber,
                                 height = 5.dp
                             )

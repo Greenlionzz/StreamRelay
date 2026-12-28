@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Frosted glass squircle badge inside adaptive-icon safe zone -->
+    <path
+        android:pathData="M43,27 L65,27 C73.84,27 81,34.16 81,43 L81,65 C81,73.84 73.84,81 65,81 L43,81 C34.16,81 27,73.84 27,65 L27,43 C27,34.16 34.16,27 43,27 Z"
+        android:strokeWidth="1.2">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="81"
+                android:endY="81"
+                android:startX="27"
+                android:startY="27"
+                android:type="linear">
+                <item android:color="#33FFFFFF" android:offset="0" />
+                <item android:color="#1AFFFFFF" android:offset="0.55" />
+                <item android:color="#10FFFFFF" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="81"
+                android:endY="81"
+                android:startX="27"
+                android:startY="27"
+                android:type="linear">
+                <item android:color="#66FFFFFF" android:offset="0" />
+                <item android:color="#26FFFFFF" android:offset="0.6" />
+                <item android:color="#14F5A623" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Rounded play glyph (audiobook playback) in warm Amber gradient -->
+    <path android:pathData="M37,43.8 C37,41.4 39.6,39.9 41.7,41.2 L56.8,51.4 C58.6,52.6 58.6,55.4 56.8,56.6 L41.7,66.8 C39.6,68.1 37,66.6 37,64.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="58"
+                android:endY="67"
+                android:startX="37"
+                android:startY="41"
+                android:type="linear">
+                <item android:color="#FFFFD166" android:offset="0" />
+                <item android:color="#FFF5A623" android:offset="0.6" />
+                <item android:color="#FFDE8200" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner relay / audio wave arc (Cyan accent) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M60.2,46.0 A11.2,11.2 0 0,1 60.2,62.0"
+        android:strokeColor="#FF38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.4" />
+
+    <!-- Outer relay / streaming wave arc (frosted light) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M65.6,41.2 A18.0,18.0 0 0,1 65.6,66.8"
+        android:strokeColor="#EBF3F4F6"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.4" />
+</vector>
