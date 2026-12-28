@@ -90,7 +90,8 @@ class LibTorrentEngine(
         @Volatile var focusedFileIndices: Set<Int> = emptySet(),
         @Volatile var metadata: CachedMetadata? = null,
         @Volatile var lastSnapshotMs: Long = 0L,
-        @Volatile var lastPrioritizedPiece: Int = -1
+        @Volatile var lastPrioritizedPiece: Int = -1,
+        @Volatile var userPaused: Boolean = false
     )
 
     /** Pre-warms the libtorrent session and DHT routing table before the user adds a magnet link. */
@@ -110,6 +111,13 @@ class LibTorrentEngine(
                 )
             )
         }
+        // Clear any stale paused/cancelled/error state before attaching or resuming so
+        // TorrentUploadCoordinator never exits immediately on a stale snapshot.
+        stateFlow.value = stateFlow.value.copy(
+            isPaused = false,
+            isCancelled = false,
+            errorMessage = null
+        )
 
         val mgr = ensureSessionStarted()
         val saveDir = File(request.saveDir).apply { mkdirs() }
@@ -230,6 +238,7 @@ class LibTorrentEngine(
     }
 
     override suspend fun pause(taskId: String) = withContext(Dispatchers.IO) {
+        handles[taskId]?.userPaused = true
         runCatching {
             val handle = getValidHandle(taskId) ?: return@withContext
             if (handle.torrentFile()?.isValid == true) {
@@ -241,6 +250,10 @@ class LibTorrentEngine(
     }
 
     override suspend fun resume(taskId: String) = withContext(Dispatchers.IO) {
+        handles[taskId]?.userPaused = false
+        states[taskId]?.let { flow ->
+            flow.value = flow.value.copy(isPaused = false, errorMessage = null)
+        }
         runCatching {
             val handle = getValidHandle(taskId) ?: return@withContext
             val mgr = session?.takeIf { it.isRunning }
@@ -652,7 +665,7 @@ class LibTorrentEngine(
                     hasMetadata = false,
                     downloadSpeedBytesPerSec = status.downloadPayloadRate().toLong(),
                     peers = status.numPeers(),
-                    isPaused = status.flags().and_(TorrentFlags.PAUSED).non_zero()
+                    isPaused = task.userPaused
                 )
                 return
             }
@@ -701,7 +714,8 @@ class LibTorrentEngine(
             pieceLength = meta.pieceLength,
             downloadSpeedBytesPerSec = status.downloadPayloadRate().toLong(),
             peers = status.numPeers(),
-            isPaused = status.flags().and_(TorrentFlags.PAUSED).non_zero(),
+            // Never report TorrentFinishedAlert's seeding auto-pause or async resume lag as paused.
+            isPaused = task.userPaused,
             isFinished = status.isFinished || (totalSelectedSize > 0L && totalSelectedDownloaded >= totalSelectedSize),
             errorMessage = null
         )

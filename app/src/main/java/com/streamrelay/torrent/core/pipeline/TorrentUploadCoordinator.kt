@@ -78,6 +78,8 @@ class TorrentUploadCoordinator(
 ) {
     private val progressMap = MutableStateFlow<Map<String, PipelineProgress>>(emptyMap())
     val progress: StateFlow<Map<String, PipelineProgress>> = progressMap.asStateFlow()
+    // Shared across all active tasks so running two books at once never opens 4 competing uploads.
+    private val globalUploadSemaphore = Semaphore(maxConcurrentUploads.coerceAtLeast(1))
 
     suspend fun run(taskId: String): TorrentPipelineStatus = withContext(Dispatchers.IO) {
         val task = torrentTaskDao.byId(taskId)
@@ -150,7 +152,9 @@ class TorrentUploadCoordinator(
                 val metadataState = torrentEngine.observeState(task.id).first {
                     it.hasMetadata || it.isCancelled || it.isPaused || it.errorMessage != null
                 }
-                checkEarlyExit(task.id, metadataState)?.let { return@coroutineScope it }
+                if (!metadataState.hasMetadata || metadataState.isCancelled) {
+                    checkEarlyExit(task.id, metadataState)?.let { return@coroutineScope it }
+                }
 
                 val effectiveSelection = if (selectedIndices.isEmpty()) {
                     metadataState.files.map { it.index }.toSet()
@@ -200,7 +204,10 @@ class TorrentUploadCoordinator(
                     val contiguous = state.files.firstOrNull { it.index == firstFile.index }?.contiguousBytes ?: 0L
                     contiguous >= thresholdBytes || state.isCancelled || state.isPaused || state.errorMessage != null
                 }
-                checkEarlyExit(task.id, bufferedState)?.let { return@coroutineScope it }
+                val firstFileBuffered = (bufferedState.files.firstOrNull { it.index == firstFile.index }?.contiguousBytes ?: 0L) >= thresholdBytes
+                if (!firstFileBuffered || bufferedState.isCancelled) {
+                    checkEarlyExit(task.id, bufferedState)?.let { return@coroutineScope it }
+                }
                 CrashLogger.info(
                     TAG,
                     "Threshold reached task=${task.id} contiguous=${bufferedState.contiguousBytes}B -> starting uploads"
@@ -249,7 +256,7 @@ class TorrentUploadCoordinator(
                 val stateMutex = Mutex()
                 val inFlightBytes = ConcurrentHashMap<ChunkRef, Long>()
                 val inFlightSpeeds = ConcurrentHashMap<ChunkRef, Long>()
-                val uploadSemaphore = Semaphore(maxConcurrentUploads.coerceAtLeast(1))
+                val uploadSemaphore = globalUploadSemaphore
                 val chunkDir = File(task.saveDir, "$CHUNK_DIR_NAME/${task.id}").apply { mkdirs() }
 
                 // Pre-mark any files that already have all chunks persisted on resume.
@@ -327,10 +334,13 @@ class TorrentUploadCoordinator(
                                     state.isPaused ||
                                     state.errorMessage != null
                             }
-                            val exit = checkEarlyExit(task.id, readyState)
-                            if (exit != null) {
-                                earlyExitStatus = exit
-                                break@outer
+                            val chunkReady = (readyState.files.firstOrNull { it.index == file.index }?.contiguousBytes ?: 0L) >= requiredContiguous
+                            if (!chunkReady || readyState.isCancelled) {
+                                val exit = checkEarlyExit(task.id, readyState)
+                                if (exit != null) {
+                                    earlyExitStatus = exit
+                                    break@outer
+                                }
                             }
 
                             val sourcePath = torrentEngine.resolveFilePath(task.id, file.index)
@@ -431,6 +441,21 @@ class TorrentUploadCoordinator(
                 }
 
                 earlyExitStatus?.let { return@coroutineScope it }
+
+                val missingChunks = buildList {
+                    for ((file, chunks) in filePlans) {
+                        for (idx in chunks.indices) {
+                            val ref = ChunkRef(file.index, idx)
+                            if (ref !in completedChunks) add(ref.encode())
+                        }
+                    }
+                }
+                if (missingChunks.isNotEmpty()) {
+                    val msg = "Upload incomplete — missing chunk(s): ${missingChunks.joinToString(", ")}"
+                    CrashLogger.error(TAG, "$msg task=${task.id}")
+                    setStatus(task.id, TorrentPipelineStatus.FAILED, msg)
+                    return@coroutineScope TorrentPipelineStatus.FAILED
+                }
 
                 setStatus(task.id, TorrentPipelineStatus.FINALIZING, null)
                 // Once every chunk is safely uploaded to Telegram, always remove the local copy
@@ -682,7 +707,7 @@ class TorrentUploadCoordinator(
         private const val COPY_BUFFER_BYTES = 512 * 1024
         private const val DB_PROGRESS_WRITE_INTERVAL_MS = 2_000L
         private const val SPEED_SAMPLE_MIN_MS = 400L
-        private const val MAX_UPLOAD_ATTEMPTS = 4
+        private const val MAX_UPLOAD_ATTEMPTS = 5
         private const val INITIAL_RETRY_BACKOFF_MS = 2_000L
         private const val MIN_FREE_SPACE_BUFFER_BYTES = 32L * 1024L * 1024L
         private const val FILE_FOCUS_WINDOW = 2
