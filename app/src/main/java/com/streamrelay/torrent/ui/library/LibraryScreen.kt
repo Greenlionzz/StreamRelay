@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -169,6 +170,17 @@ fun LibraryScreen(
                 val otherInProgress = state.nowPlayingBooks.filterNot {
                     state.playerState.hasActiveItem && it.id == state.playerState.currentBookId
                 }
+                val currentId = state.playerState.currentBookId
+                val bookmarksHere = if (state.playerState.hasActiveItem) {
+                    state.bookmarks.filter { it.audiobookId == currentId }
+                } else emptyList()
+                val trackCount = state.playerState.trackCount
+                val hasMoreBelow = trackCount > 1 || bookmarksHere.isNotEmpty() || otherInProgress.isNotEmpty()
+
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                // Leave a strip at the bottom when there is something to scroll to.
+                val playerHeight = if (hasMoreBelow) maxHeight - 72.dp else maxHeight - 40.dp
+
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
@@ -176,8 +188,13 @@ fun LibraryScreen(
                 ) {
                     if (state.playerState.hasActiveItem) {
                         item(key = "active_player") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = playerHeight),
+                                contentAlignment = Alignment.Center
+                            ) {
                             FullPlayerHeroCard(
                                 playerState = state.playerState,
+                                maxArtSize = (playerHeight - 24.dp).coerceAtLeast(200.dp),
                                 onTogglePlayPause = onTogglePlayPause,
                                 onSeekTo = onSeekTo,
                                 onSkipBy = onSkipBy,
@@ -187,6 +204,7 @@ fun LibraryScreen(
                                 onSetSleepTimer = onSetSleepTimer,
                                 onAddBookmarkClick = { showBookmarkSheet = true }
                             )
+                            }
                         }
                     }
 
@@ -236,6 +254,43 @@ fun LibraryScreen(
                         }
                     }
 
+                    if (bookmarksHere.isNotEmpty()) {
+                        item(key = "bookmarks_header") {
+                            RelaySectionHeader(title = "Bookmarks", trailing = "${bookmarksHere.size}")
+                        }
+                        items(bookmarksHere, key = { "bm:${it.id}" }) { mark ->
+                            Surface(
+                                color = RelayColors.SurfaceCard,
+                                border = GlassBorder,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onJumpToBookmark(mark) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = mark.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = RelayColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = formatTimestamp(mark.positionMs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RelayColors.Amber
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (state.nowPlayingBooks.isEmpty() && !state.playerState.hasActiveItem) {
                         item {
                             EmptyShelfCard(
@@ -259,6 +314,7 @@ fun LibraryScreen(
                             )
                         }
                     }
+                }
                 }
             }
 
@@ -387,10 +443,39 @@ fun LibraryScreen(
     }
 }
 
+/** The cover, blurred and dimmed, drawn behind the whole Now Playing screen. */
+@Composable
+fun PlayerBackdrop(coverUrl: String, modifier: Modifier = Modifier) {
+    val context = LocalPlatformContext.current
+    // A tiny decode stretched to full size reads as a blur on every Android version.
+    val request = remember(coverUrl, context) {
+        ImageRequest.Builder(context)
+            .data(coverUrl)
+            .size(24)
+            .precision(Precision.EXACT)
+            .build()
+    }
+    Box(modifier = modifier) {
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = 0.75f,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(Color(0x800B0C10), Color(0xF00B0C10))))
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FullPlayerHeroCard(
     playerState: PlayerState,
+    maxArtSize: Dp,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSkipBy: (Long) -> Unit,
@@ -405,40 +490,13 @@ private fun FullPlayerHeroCard(
     val duration = playerState.durationMs.coerceAtLeast(1L)
     val shownPos = if (dragging) dragPos.toLong() else playerState.positionMs.coerceIn(0L, duration)
 
-    // Capped and centred so the controls stay within easy reach on tablets.
+    // No card: the player sits directly on the blurred backdrop, capped and centred.
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
     BoxWithConstraints(
         modifier = Modifier
             .widthIn(max = 960.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
-            .border(GlassBorder, RoundedCornerShape(28.dp))
-            .background(RelayColors.SurfaceCard)
     ) {
-        // Frosted backdrop: a tiny decode of the cover, stretched so it reads as a blur on every API level.
-        playerState.currentCoverUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            val context = LocalPlatformContext.current
-            val request = remember(url, context) {
-                ImageRequest.Builder(context)
-                    .data(url)
-                    .size(24)
-                    .precision(Precision.EXACT)
-                    .build()
-            }
-            AsyncImage(
-                model = request,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = 0.45f,
-                modifier = Modifier.matchParentSize()
-            )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(Brush.verticalGradient(listOf(Color(0x990B0C10), Color(0xEB0B0C10))))
-            )
-        }
-
         val isWide = maxWidth >= 600.dp
 
         val artwork: @Composable (Dp) -> Unit = { side ->
@@ -631,12 +689,12 @@ private fun FullPlayerHeroCard(
         }
 
         if (isWide) {
-            val side = if (maxWidth >= 800.dp) 300.dp else 220.dp
+            val side = minOf(if (maxWidth >= 800.dp) 380.dp else 240.dp, maxArtSize)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(32.dp),
-                horizontalArrangement = Arrangement.spacedBy(36.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(48.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 artwork(side)
@@ -646,11 +704,11 @@ private fun FullPlayerHeroCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                artwork(240.dp)
+                artwork(minOf(300.dp, maxWidth - 32.dp))
                 controls(Modifier.fillMaxWidth())
             }
         }
