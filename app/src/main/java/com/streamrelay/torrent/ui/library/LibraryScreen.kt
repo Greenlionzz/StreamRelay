@@ -708,7 +708,7 @@ private fun FullPlayerHeroCard(
                 verticalArrangement = Arrangement.spacedBy(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                artwork(minOf(300.dp, maxWidth - 32.dp))
+                artwork(minOf(300.dp, this@BoxWithConstraints.maxWidth - 32.dp))
                 controls(Modifier.fillMaxWidth())
             }
         }
