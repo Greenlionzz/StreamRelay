@@ -14,6 +14,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -40,11 +41,15 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Add
@@ -59,6 +64,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Replay30
 import androidx.compose.material.icons.filled.RssFeed
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -76,16 +82,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -99,11 +100,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -112,10 +117,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.player.PlayerState
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
+import com.streamrelay.torrent.data.local.AudiobookEntity
 import com.streamrelay.torrent.ui.discover.DiscoverScreen
 import com.streamrelay.torrent.ui.discover.DiscoverViewModel
 import com.streamrelay.torrent.ui.discover.PendingTransferDraft
 import com.streamrelay.torrent.ui.discover.SourceResultsSheet
+import com.streamrelay.torrent.ui.library.AddBookmarkSheet
+import com.streamrelay.torrent.ui.library.FullScreenNowPlaying
 import com.streamrelay.torrent.ui.library.LibraryScreen
 import com.streamrelay.torrent.ui.library.LibraryShelfTab
 import com.streamrelay.torrent.ui.library.LibraryViewModel
@@ -124,6 +132,7 @@ import com.streamrelay.torrent.ui.library.formatTimestamp
 import com.streamrelay.torrent.ui.rss.RssScreen
 import com.streamrelay.torrent.ui.rss.RssViewModel
 import com.streamrelay.torrent.ui.theme.CoverImage
+import com.streamrelay.torrent.ui.theme.GlassBorder
 import com.streamrelay.torrent.ui.theme.LocalFloatingBottomInset
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayEmptyState
@@ -194,13 +203,19 @@ fun StreamRelayAppNav(
 
     var currentTab by remember { mutableStateOf(AppTab.DISCOVER) }
     var libraryTab by remember { mutableStateOf(LibraryShelfTab.NOW_PLAYING) }
-    var previousTabBeforePlayer by remember { mutableStateOf<Pair<AppTab, LibraryShelfTab>?>(null) }
+    var isPlayerExpanded by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var pendingDraft by remember { mutableStateOf<PendingTransferDraft?>(null) }
+    var dismissedContinueIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(libraryState.playerState.hasActiveItem) {
+        if (!libraryState.playerState.hasActiveItem) isPlayerExpanded = false
+    }
 
     LaunchedEffect(mainState.pendingSourceUri) {
         if (mainState.pendingSourceUri != null) {
+            isPlayerExpanded = false
             currentTab = AppTab.TRANSFERS
             pendingDraft = null
             showAddDialog = true
@@ -253,6 +268,7 @@ fun StreamRelayAppNav(
                     deleteChunksAfterUpload = deleteChunks,
                     linkedBook = linked
                 )
+                isPlayerExpanded = false
                 currentTab = AppTab.TRANSFERS
             }
         )
@@ -274,94 +290,25 @@ fun StreamRelayAppNav(
         )
     }
 
-    val isFullPlayerOpen = currentTab == AppTab.LIBRARY &&
-        libraryTab == LibraryShelfTab.NOW_PLAYING &&
-        libraryState.playerState.hasActiveItem
+    val isFullPlayerOpen = isPlayerExpanded && libraryState.playerState.hasActiveItem
     val showMiniPlayer = libraryState.playerState.hasActiveItem && !isFullPlayerOpen
-
-    val topActions: @Composable () -> Unit = {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(end = 12.dp)
-        ) {
-            if (libraryState.isSyncing) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(RelayColors.SurfaceCard),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = RelayColors.Amber,
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                }
-            } else {
-                FilledTonalIconButton(
-                    onClick = libraryViewModel::syncChannel,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = RelayColors.SurfaceCard,
-                        contentColor = RelayColors.TextPrimary
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        Icons.Filled.Sync,
-                        contentDescription = "Sync Telegram channel",
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            FilledTonalIconButton(
-                onClick = { showSettings = true },
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = RelayColors.SurfaceCard,
-                    contentColor = RelayColors.TextPrimary
-                ),
-                modifier = Modifier.size(40.dp)
-            ) {
-                Icon(
-                    Icons.Filled.Settings,
-                    contentDescription = "Settings",
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            if (CrashLogger.isEnabled) {
-                Box {
-                    FilledTonalIconButton(
-                        onClick = { showCrashLog = true },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = RelayColors.SurfaceCard,
-                            contentColor = if (showCrashUi) RelayColors.Coral else RelayColors.TextSecondary
-                        ),
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.BugReport,
-                            contentDescription = "Crash & debug log",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    if (showCrashUi) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .align(Alignment.TopEnd)
-                                .clip(CircleShape)
-                                .background(RelayColors.Coral)
-                        )
-                    }
-                }
-            }
+    val continueListeningBooks = remember(libraryState.allBooks, dismissedContinueIds) {
+        libraryState.allBooks.filter {
+            it.hasPlayableAudio &&
+                (it.shelf == AudiobookEntity.SHELF_NOW_PLAYING || it.positionMs > 0L) &&
+                it.id !in dismissedContinueIds
         }
     }
 
-    val tabContent: @Composable (Modifier) -> Unit = { mod ->
+    val openPlayer: () -> Unit = {
+        if (libraryState.playerState.hasActiveItem) {
+            isPlayerExpanded = true
+        }
+    }
+
+    val tabContent: @Composable (Boolean, Modifier) -> Unit = { useRail, mod ->
         Column(modifier = mod) {
-            if (showCrashUi) {
+            if (showCrashUi && !isFullPlayerOpen) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     CrashBannerCard(onClick = { showCrashLog = true })
                 }
@@ -373,7 +320,7 @@ fun StreamRelayAppNav(
                         fadeIn(tween(RelayMotion.TabSwapMs, easing = RelayMotion.EaseOut))
                     } else {
                         fadeIn(tween(RelayMotion.TabSwapMs, easing = RelayMotion.EaseOut)) +
-                            slideInVertically(tween(RelayMotion.TabSwapMs, easing = RelayMotion.EaseOut)) { it / 40 }
+                            slideInVertically(tween(RelayMotion.TabSwapMs, easing = RelayMotion.EaseOut)) { it / 48 }
                     }
                     val exit = fadeOut(tween(RelayMotion.StateMs, easing = RelayMotion.EaseOut))
                     enter togetherWith exit
@@ -385,6 +332,8 @@ fun StreamRelayAppNav(
                     AppTab.DISCOVER -> {
                         DiscoverScreen(
                             state = discoverState,
+                            continueListeningBooks = continueListeningBooks,
+                            showInlineSearch = !useRail,
                             onQueryChange = discoverViewModel::updateQuery,
                             onSearch = discoverViewModel::submitSearch,
                             onSelectGenre = discoverViewModel::selectGenre,
@@ -400,6 +349,13 @@ fun StreamRelayAppNav(
                                     showAddDialog = true
                                 }
                             },
+                            onPlayBook = { book ->
+                                libraryViewModel.playBook(book, null, null)
+                                openPlayer()
+                            },
+                            onDismissContinue = { book ->
+                                dismissedContinueIds = dismissedContinueIds + book.id
+                            },
                             onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                             onConsumeFeedback = discoverViewModel::consumeFeedback
                         )
@@ -409,8 +365,13 @@ fun StreamRelayAppNav(
                         LibraryScreen(
                             state = libraryState,
                             selectedTab = libraryTab,
+                            isFullPlayerOpen = isFullPlayerOpen,
+                            searchQuery = if (useRail) discoverState.query else "",
                             onSelectTab = { libraryTab = it },
-                            onPlayBook = libraryViewModel::playBook,
+                            onPlayBook = { book, track, pos ->
+                                libraryViewModel.playBook(book, track, pos)
+                                isPlayerExpanded = true
+                            },
                             onTogglePlayPause = libraryViewModel::togglePlayPause,
                             onSeekTo = libraryViewModel::seekTo,
                             onSkipBy = libraryViewModel::skipBy,
@@ -420,27 +381,14 @@ fun StreamRelayAppNav(
                             onSetSleepTimer = libraryViewModel::setSleepTimer,
                             onToggleSkipSilence = libraryViewModel::toggleSkipSilence,
                             onToggleVolumeBoost = libraryViewModel::toggleVolumeBoost,
-                            onCollapsePlayer = {
-                                val prev = previousTabBeforePlayer
-                                previousTabBeforePlayer = null
-                                if (prev != null && !(prev.first == AppTab.LIBRARY && prev.second == LibraryShelfTab.NOW_PLAYING)) {
-                                    currentTab = prev.first
-                                    libraryTab = prev.second
-                                } else {
-                                    libraryTab = if (libraryState.channelBooks.isNotEmpty()) {
-                                        LibraryShelfTab.CHANNEL
-                                    } else {
-                                        LibraryShelfTab.WANT_TO_READ
-                                    }
-                                }
-                            },
+                            onCollapsePlayer = { isPlayerExpanded = false },
                             onMoveShelf = libraryViewModel::moveShelf,
                             onDeleteBook = libraryViewModel::deleteBook,
                             onDeleteBookFromChannel = libraryViewModel::deleteBookFromChannel,
                             onAddBookmark = libraryViewModel::addBookmark,
                             onJumpToBookmark = { mark ->
                                 libraryViewModel.jumpToBookmark(mark)
-                                libraryTab = LibraryShelfTab.NOW_PLAYING
+                                isPlayerExpanded = true
                             },
                             onDeleteBookmark = libraryViewModel::deleteBookmark,
                             onFindMagnet = { book ->
@@ -494,46 +442,54 @@ fun StreamRelayAppNav(
 
                     AppTab.TRANSFERS -> {
                         val bottomInset = LocalFloatingBottomInset.current
-                        if (mainState.tasks.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                RelayEmptyState(
-                                    icon = Icons.Filled.SwapVert,
-                                    title = "No active torrent streams",
-                                    subtitle = "Find an audiobook in Discover or tap Add Torrent."
-                                )
-                            }
-                        } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 360.dp),
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(
-                                    start = 16.dp,
-                                    end = 16.dp,
-                                    top = 8.dp,
-                                    bottom = bottomInset + 72.dp
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                items(mainState.tasks, key = { it.id }) { task ->
-                                    TorrentTaskCard(
-                                        task = task,
-                                        live = mainState.liveProgress[task.id],
-                                        coverUrl = mainState.taskCovers[task.id],
-                                        onPause = { mainViewModel.pauseTorrent(task.id) },
-                                        onResume = { mainViewModel.resumeTorrent(task.id) },
-                                        onCancel = { mainViewModel.cancelTorrent(task.id) },
-                                        onDelete = { mainViewModel.deleteTask(task.id) },
-                                        modifier = Modifier.animateItem(
-                                            fadeInSpec = tween(RelayMotion.StateMs, easing = RelayMotion.EaseOut),
-                                            placementSpec = RelayMotion.settleSpring()
-                                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Text(
+                                text = "Transfers",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = RelayColors.TextPrimary,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                            )
+                            if (mainState.tasks.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    RelayEmptyState(
+                                        icon = Icons.Filled.SwapVert,
+                                        title = "No active torrent streams",
+                                        subtitle = "Find an audiobook in Discover or tap Add Torrent."
                                     )
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(minSize = 360.dp),
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        start = 20.dp,
+                                        end = 20.dp,
+                                        top = 8.dp,
+                                        bottom = bottomInset + 72.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(mainState.tasks, key = { it.id }) { task ->
+                                        TorrentTaskCard(
+                                            task = task,
+                                            live = mainState.liveProgress[task.id],
+                                            coverUrl = mainState.taskCovers[task.id],
+                                            onPause = { mainViewModel.pauseTorrent(task.id) },
+                                            onResume = { mainViewModel.resumeTorrent(task.id) },
+                                            onCancel = { mainViewModel.cancelTorrent(task.id) },
+                                            onDelete = { mainViewModel.deleteTask(task.id) },
+                                            modifier = Modifier.animateItem(
+                                                fadeInSpec = tween(RelayMotion.StateMs, easing = RelayMotion.EaseOut),
+                                                placementSpec = RelayMotion.settleSpring()
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -552,18 +508,17 @@ fun StreamRelayAppNav(
         val useRail = screenWidth >= 840.dp
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-        // How tall the floating chrome at the bottom is, so scrolling content clears it cleanly.
         val floatingChromeHeight = when {
             useRail && showMiniPlayer -> 68.dp + 16.dp
             useRail -> 0.dp
             showMiniPlayer -> 68.dp + 8.dp + 72.dp + 12.dp
             else -> 72.dp + 12.dp
         }
-        val floatingBottomInset = navBarBottom + floatingChromeHeight + 20.dp
+        val floatingBottomInset = navBarBottom + floatingChromeHeight + 24.dp
 
         val fabTargetOffset = when {
             useRail && showMiniPlayer -> 88.dp
-            useRail -> 16.dp
+            useRail -> 20.dp
             showMiniPlayer -> 168.dp
             else -> 92.dp
         }
@@ -576,7 +531,7 @@ fun StreamRelayAppNav(
         val snackbarBottomOffset by animateDpAsState(
             targetValue = when {
                 useRail && showMiniPlayer -> 92.dp
-                useRail -> 16.dp
+                useRail -> 20.dp
                 showMiniPlayer -> 168.dp
                 else -> 92.dp
             },
@@ -584,94 +539,93 @@ fun StreamRelayAppNav(
             label = "snackbar_offset"
         )
 
-        // Album-art atmosphere strictly behind the full-screen Now Playing player.
         if (isFullPlayerOpen) {
             libraryState.playerState.currentCoverUrl?.takeIf { it.isNotBlank() }?.let {
                 PlayerBackdrop(coverUrl = it, modifier = Modifier.matchParentSize())
             }
+            var showPlayerBookmarkSheet by remember { mutableStateOf(false) }
+            if (showPlayerBookmarkSheet) {
+                AddBookmarkSheet(
+                    timestampMs = libraryState.playerState.positionMs,
+                    onDismiss = { showPlayerBookmarkSheet = false },
+                    onSave = { label, note ->
+                        showPlayerBookmarkSheet = false
+                        libraryViewModel.addBookmark(label, note)
+                    }
+                )
+            }
+            FullScreenNowPlaying(
+                state = libraryState,
+                onTogglePlayPause = libraryViewModel::togglePlayPause,
+                onSeekTo = libraryViewModel::seekTo,
+                onSkipBy = libraryViewModel::skipBy,
+                onNextTrack = libraryViewModel::nextTrack,
+                onPreviousTrack = libraryViewModel::previousTrack,
+                onSetSpeed = libraryViewModel::setSpeed,
+                onSetSleepTimer = libraryViewModel::setSleepTimer,
+                onToggleSkipSilence = libraryViewModel::toggleSkipSilence,
+                onToggleVolumeBoost = libraryViewModel::toggleVolumeBoost,
+                onAddBookmarkClick = { showPlayerBookmarkSheet = true },
+                onPlayBook = libraryViewModel::playBook,
+                onJumpToBookmark = libraryViewModel::jumpToBookmark,
+                onDeleteBookmark = libraryViewModel::deleteBookmark,
+                onCollapse = { isPlayerExpanded = false }
+            )
+            return@BoxWithConstraints
         }
 
         CompositionLocalProvider(LocalFloatingBottomInset provides floatingBottomInset) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                if (useRail) {
-                    NavigationRail(
-                        containerColor = RelayColors.SurfaceBase,
-                        contentColor = RelayColors.TextSecondary,
-                        header = {
-                            Box(
-                                modifier = Modifier
-                                    .statusBarsPadding()
-                                    .padding(top = 12.dp, bottom = 12.dp)
-                            ) {
-                                Text(
-                                    buildAnnotatedString {
-                                        withStyle(SpanStyle(color = RelayColors.TextPrimary)) { append("S") }
-                                        withStyle(SpanStyle(color = RelayColors.Amber)) { append("R") }
-                                    },
-                                    style = MaterialTheme.typography.headlineSmall
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxHeight()
-                    ) {
-                        Spacer(Modifier.height(8.dp))
-                        AppTab.entries.forEach { tab ->
-                            NavigationRailItem(
-                                selected = currentTab == tab,
-                                onClick = { currentTab = tab },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = RelayColors.OnAmber,
-                                    selectedTextColor = RelayColors.Amber,
-                                    indicatorColor = RelayColors.Amber,
-                                    unselectedIconColor = RelayColors.TextTertiary,
-                                    unselectedTextColor = RelayColors.TextTertiary
-                                )
+            Scaffold(
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets.statusBars
+            ) { statusPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(statusPadding)
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Global Vyse-style top header bar (hidden in full-screen Now Playing)
+                        if (!isFullPlayerOpen) {
+                            VyseTopBar(
+                                isWide = useRail,
+                                searchQuery = discoverState.query,
+                                isSyncing = libraryState.isSyncing,
+                                showCrashUi = showCrashUi,
+                                onSearchQueryChange = { discoverViewModel.updateQuery(it) },
+                                onSearchSubmit = {
+                                    currentTab = AppTab.DISCOVER
+                                    discoverViewModel.submitSearch()
+                                },
+                                onSyncClick = libraryViewModel::syncChannel,
+                                onSettingsClick = { showSettings = true },
+                                onCrashClick = { if (CrashLogger.isEnabled) showCrashLog = true }
                             )
                         }
-                    }
-                }
 
-                // Content + true floating overlays live in one Box so lists scroll behind floating chrome.
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        contentWindowInsets = WindowInsets.statusBars,
-                        topBar = {
-                            if (!isFullPlayerOpen) {
-                                TopAppBar(
-                                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                                    title = {
-                                        if (useRail) {
-                                            Text(
-                                                text = currentTab.label,
-                                                color = RelayColors.TextPrimary,
-                                                style = MaterialTheme.typography.headlineSmall
-                                            )
-                                        } else {
-                                            Text(
-                                                buildAnnotatedString {
-                                                    withStyle(SpanStyle(color = RelayColors.TextPrimary)) { append("Stream") }
-                                                    withStyle(SpanStyle(color = RelayColors.Amber)) { append("Relay") }
-                                                },
-                                                style = MaterialTheme.typography.titleLarge
-                                            )
+                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            // Floating rounded-pill Navigation Rail (matching reference screenshots 2 & 3)
+                            if (useRail && !isFullPlayerOpen) {
+                                VyseFloatingRail(
+                                    currentTab = currentTab,
+                                    onSelectTab = {
+                                        currentTab = it
+                                        if (it == AppTab.LIBRARY && libraryTab == LibraryShelfTab.NOW_PLAYING && !libraryState.playerState.hasActiveItem) {
+                                            libraryTab = LibraryShelfTab.CHANNEL
                                         }
                                     },
-                                    actions = { topActions() }
+                                    onSettingsClick = { showSettings = true },
+                                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 16.dp)
                                 )
                             }
+
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                tabContent(useRail, Modifier.fillMaxSize())
+                            }
                         }
-                    ) { padding ->
-                        tabContent(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(padding)
-                        )
                     }
 
-                    // Subtle dark edge fade purely for legibility under floating bars (zero blur).
+                    // Subtle dark edge fade purely for legibility under floating bars.
                     if (!isFullPlayerOpen && (showMiniPlayer || !useRail)) {
                         Box(
                             modifier = Modifier
@@ -682,14 +636,14 @@ fun StreamRelayAppNav(
                                     Brush.verticalGradient(
                                         listOf(
                                             Color.Transparent,
-                                            RelayColors.Obsidian.copy(alpha = 0.72f)
+                                            RelayColors.Obsidian.copy(alpha = 0.78f)
                                         )
                                     )
                                 )
                         )
                     }
 
-                    // Transfers ExtendedFAB floating smoothly above the mini player / nav bar.
+                    // Transfers ExtendedFAB
                     androidx.compose.animation.AnimatedVisibility(
                         visible = currentTab == AppTab.TRANSFERS,
                         enter = if (reducedMotion) fadeIn(tween(RelayMotion.StateMs))
@@ -701,7 +655,7 @@ fun StreamRelayAppNav(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .navigationBarsPadding()
-                            .padding(end = 16.dp, bottom = fabBottomOffset)
+                            .padding(end = 20.dp, bottom = fabBottomOffset)
                     ) {
                         val fabInteraction = remember { MutableInteractionSource() }
                         ExtendedFloatingActionButton(
@@ -710,7 +664,7 @@ fun StreamRelayAppNav(
                                 showAddDialog = true
                             },
                             interactionSource = fabInteraction,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = CircleShape,
                             containerColor = RelayColors.Amber,
                             contentColor = RelayColors.OnAmber,
                             elevation = FloatingActionButtonDefaults.elevation(
@@ -723,7 +677,7 @@ fun StreamRelayAppNav(
                         )
                     }
 
-                    // Floating Mini Player + Mobile Nav Capsule overlaid above scrolling content.
+                    // Floating Mini Player + Mobile Nav Capsule
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -742,25 +696,15 @@ fun StreamRelayAppNav(
                             enter = if (reducedMotion) {
                                 fadeIn(tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut))
                             } else {
-                                slideInVertically(
-                                    tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut)
-                                ) { it / 2 } +
-                                    scaleIn(
-                                        tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut),
-                                        initialScale = 0.95f
-                                    ) +
+                                slideInVertically(tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut)) { it / 2 } +
+                                    scaleIn(tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut), initialScale = 0.95f) +
                                     fadeIn(tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut))
                             },
                             exit = if (reducedMotion) {
                                 fadeOut(tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut))
                             } else {
-                                slideOutVertically(
-                                    tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut)
-                                ) { it / 2 } +
-                                    scaleOut(
-                                        tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut),
-                                        targetScale = 0.95f
-                                    ) +
+                                slideOutVertically(tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut)) { it / 2 } +
+                                    scaleOut(tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut), targetScale = 0.95f) +
                                     fadeOut(tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut))
                             }
                         ) {
@@ -768,11 +712,7 @@ fun StreamRelayAppNav(
                                 playerState = libraryState.playerState,
                                 showForwardSkip = screenWidth >= 400.dp,
                                 showTrackSkip = useRail,
-                                onOpenPlayer = {
-                                    previousTabBeforePlayer = currentTab to libraryTab
-                                    libraryTab = LibraryShelfTab.NOW_PLAYING
-                                    currentTab = AppTab.LIBRARY
-                                },
+                                onOpenPlayer = openPlayer,
                                 onTogglePlayPause = libraryViewModel::togglePlayPause,
                                 onSkipBy = libraryViewModel::skipBy,
                                 onPreviousTrack = libraryViewModel::previousTrack,
@@ -786,11 +726,11 @@ fun StreamRelayAppNav(
                             )
                         }
 
-                        if (!useRail) {
+                        if (!useRail && !isFullPlayerOpen) {
                             Surface(
                                 color = RelayColors.FloatingSurface,
-                                border = BorderStroke(1.dp, RelayColors.FloatingHairline),
-                                shape = RoundedCornerShape(28.dp),
+                                border = GlassBorder,
+                                shape = RoundedCornerShape(32.dp),
                                 shadowElevation = 10.dp,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -806,11 +746,11 @@ fun StreamRelayAppNav(
                                             selected = currentTab == tab,
                                             onClick = { currentTab = tab },
                                             icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                            label = { Text(tab.label) },
+                                            label = { Text(tab.label, maxLines = 1) },
                                             colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = RelayColors.OnAmber,
-                                                selectedTextColor = RelayColors.Amber,
-                                                indicatorColor = RelayColors.Amber,
+                                                selectedIconColor = RelayColors.AmberBright,
+                                                selectedTextColor = RelayColors.AmberBright,
+                                                indicatorColor = RelayColors.AmberSoft,
                                                 unselectedIconColor = RelayColors.TextTertiary,
                                                 unselectedTextColor = RelayColors.TextTertiary
                                             )
@@ -831,6 +771,298 @@ fun StreamRelayAppNav(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VyseTopBar(
+    isWide: Boolean,
+    searchQuery: String,
+    isSyncing: Boolean,
+    showCrashUi: Boolean,
+    onSearchQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
+    onSyncClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    onCrashClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        // Brand badge + serif wordmark ("SR  StreamRelay.")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(RelayColors.Amber)
+            ) {
+                Text(
+                    text = "S",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 18.sp
+                    ),
+                    color = RelayColors.OnAmber
+                )
+            }
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = RelayColors.TextPrimary)) { append("Relay") }
+                    withStyle(SpanStyle(color = RelayColors.Amber)) { append(".") }
+                },
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 22.sp
+                )
+            )
+        }
+
+        if (isWide) {
+            // Full-width pill search bar matching Vyse screenshots
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp)
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .background(RelayColors.SurfaceCard)
+                    .border(GlassBorder, CircleShape)
+                    .padding(horizontal = 16.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = RelayColors.TextTertiary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Titles and authors",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = RelayColors.TextTertiary,
+                                maxLines = 1
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = RelayColors.TextPrimary),
+                            cursorBrush = SolidColor(RelayColors.Amber),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Clear search",
+                            tint = RelayColors.TextTertiary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable { onSearchQueryChange("") }
+                        )
+                    }
+                }
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+
+        // Right circular utility buttons
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isSyncing) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(RelayColors.SurfaceCard)
+                        .border(GlassBorder, CircleShape)
+                ) {
+                    CircularProgressIndicator(
+                        color = RelayColors.Amber,
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = onSyncClick,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(RelayColors.SurfaceCard)
+                        .border(GlassBorder, CircleShape)
+                ) {
+                    Icon(
+                        Icons.Filled.Sync,
+                        contentDescription = "Sync Telegram channel",
+                        tint = RelayColors.TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onSettingsClick,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(RelayColors.SurfaceCard)
+                    .border(GlassBorder, CircleShape)
+            ) {
+                Icon(
+                    Icons.Filled.Settings,
+                    contentDescription = "Settings",
+                    tint = RelayColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (CrashLogger.isEnabled) {
+                Box {
+                    IconButton(
+                        onClick = onCrashClick,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(RelayColors.SurfaceCard)
+                            .border(GlassBorder, CircleShape)
+                    ) {
+                        Icon(
+                            Icons.Filled.BugReport,
+                            contentDescription = "Debug log",
+                            tint = if (showCrashUi) RelayColors.Coral else RelayColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (showCrashUi) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(RelayColors.Coral)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VyseFloatingRail(
+    currentTab: AppTab,
+    onSelectTab: (AppTab) -> Unit,
+    onSettingsClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = RelayColors.SurfaceBase,
+        border = GlassBorder,
+        shape = RoundedCornerShape(40.dp),
+        modifier = modifier
+            .width(86.dp)
+            .wrapContentHeight()
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp)
+        ) {
+            AppTab.entries.forEach { tab ->
+                val selected = currentTab == tab
+                RailPillItem(
+                    label = tab.label,
+                    icon = tab.icon,
+                    selected = selected,
+                    onClick = { onSelectTab(tab) }
+                )
+            }
+            RailPillItem(
+                label = "Settings",
+                icon = Icons.Filled.Settings,
+                selected = false,
+                onClick = onSettingsClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun RailPillItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val bg = if (selected) RelayColors.AmberSoft else Color.Transparent
+    val iconColor = if (selected) RelayColors.AmberBright else RelayColors.TextSecondary
+    val textColor = if (selected) RelayColors.AmberBright else RelayColors.TextTertiary
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressFeedback(interaction, pressedScale = 0.94f)
+            .clip(RoundedCornerShape(24.dp))
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(vertical = 10.dp, horizontal = 4.dp)
+    ) {
+        if (selected) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(RelayColors.Amber)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = RelayColors.OnAmber,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -875,7 +1107,7 @@ private fun FloatingMiniPlayerBar(
 
     Surface(
         color = RelayColors.FloatingSurface,
-        border = BorderStroke(1.dp, RelayColors.FloatingHairline),
+        border = GlassBorder,
         shape = RoundedCornerShape(20.dp),
         shadowElevation = 12.dp,
         modifier = modifier
@@ -926,7 +1158,7 @@ private fun FloatingMiniPlayerBar(
                 CoverImage(
                     url = playerState.currentCoverUrl,
                     contentDescription = playerState.currentBookTitle,
-                    cornerRadius = 12.dp,
+                    cornerRadius = 10.dp,
                     iconSize = 20.dp,
                     decodeSizePx = 180,
                     showBorder = false,
@@ -951,10 +1183,7 @@ private fun FloatingMiniPlayerBar(
                 }
 
                 if (showTrackSkip && playerState.trackCount > 1) {
-                    IconButton(
-                        onClick = onPreviousTrack,
-                        modifier = Modifier.size(40.dp)
-                    ) {
+                    IconButton(onClick = onPreviousTrack, modifier = Modifier.size(40.dp)) {
                         Icon(
                             Icons.Filled.SkipPrevious,
                             contentDescription = "Previous track",
@@ -964,10 +1193,7 @@ private fun FloatingMiniPlayerBar(
                     }
                 }
 
-                IconButton(
-                    onClick = { onSkipBy(-backSec * 1_000L) },
-                    modifier = Modifier.size(40.dp)
-                ) {
+                IconButton(onClick = { onSkipBy(-backSec * 1_000L) }, modifier = Modifier.size(40.dp)) {
                     SkipBackGlyph(seconds = backSec, iconSize = 22.dp, tint = RelayColors.TextPrimary)
                 }
 
@@ -1013,19 +1239,13 @@ private fun FloatingMiniPlayerBar(
                 }
 
                 if (showForwardSkip) {
-                    IconButton(
-                        onClick = { onSkipBy(fwdSec * 1_000L) },
-                        modifier = Modifier.size(40.dp)
-                    ) {
+                    IconButton(onClick = { onSkipBy(fwdSec * 1_000L) }, modifier = Modifier.size(40.dp)) {
                         SkipForwardGlyph(seconds = fwdSec, iconSize = 22.dp, tint = RelayColors.TextPrimary)
                     }
                 }
 
                 if (showTrackSkip && playerState.trackCount > 1) {
-                    IconButton(
-                        onClick = onNextTrack,
-                        modifier = Modifier.size(40.dp)
-                    ) {
+                    IconButton(onClick = onNextTrack, modifier = Modifier.size(40.dp)) {
                         Icon(
                             Icons.Filled.SkipNext,
                             contentDescription = "Next track",
@@ -1035,10 +1255,7 @@ private fun FloatingMiniPlayerBar(
                     }
                 }
 
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(40.dp)
-                ) {
+                IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = "Close player",
@@ -1051,7 +1268,7 @@ private fun FloatingMiniPlayerBar(
                 progress = progress,
                 color = RelayColors.Amber,
                 trackColor = RelayColors.SurfaceHighest,
-                height = 3.dp
+                height = 2.dp
             )
         }
     }

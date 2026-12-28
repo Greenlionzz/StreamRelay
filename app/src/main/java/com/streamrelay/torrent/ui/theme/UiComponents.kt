@@ -94,7 +94,7 @@ fun RelayTextField(
     )
 }
 
-/** Borderless tonal pill chip with instant press feedback and unified ease-out color swap. */
+/** Tonal pill chip matching the reference UI (soft gold tint + border when active). */
 @Composable
 fun RelayPillChip(
     label: String,
@@ -102,8 +102,8 @@ fun RelayPillChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     trailingContent: (@Composable () -> Unit)? = null,
-    selectedContainer: Color = RelayColors.Amber,
-    selectedContent: Color = RelayColors.OnAmber,
+    selectedContainer: Color = RelayColors.AmberSoft,
+    selectedContent: Color = RelayColors.AmberBright,
     unselectedContainer: Color = RelayColors.SurfaceCard,
     unselectedContent: Color = RelayColors.TextSecondary
 ) {
@@ -118,11 +118,16 @@ fun RelayPillChip(
         animationSpec = tween(durationMillis = RelayMotion.StateMs, easing = RelayMotion.EaseOut),
         label = "chip_fg"
     )
+    val border = if (selected) {
+        androidx.compose.foundation.BorderStroke(1.dp, selectedContent.copy(alpha = 0.35f))
+    } else {
+        GlassBorder
+    }
     Surface(
         color = bg,
         contentColor = fg,
         shape = CircleShape,
-        border = if (selected) null else GlassBorder,
+        border = border,
         modifier = modifier
             .pressFeedback(interactionSource, pressedScale = 0.96f)
             .clip(CircleShape)
@@ -138,7 +143,7 @@ fun RelayPillChip(
                     bottom = 8.dp
                 ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = label,

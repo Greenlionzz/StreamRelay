@@ -1,5 +1,8 @@
 package com.streamrelay.torrent.ui.discover
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,12 +21,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,9 +35,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -42,9 +49,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,13 +59,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.streamrelay.torrent.core.discover.DiscoverBook
 import com.streamrelay.torrent.core.discover.DiscoverRepository
 import com.streamrelay.torrent.core.sources.SourceResult
 import com.streamrelay.torrent.core.sources.SourceSearchBundle
+import com.streamrelay.torrent.data.local.AudiobookEntity
+import com.streamrelay.torrent.ui.library.formatTimestamp
 import com.streamrelay.torrent.ui.theme.CoverImage
 import com.streamrelay.torrent.ui.theme.GlassBorder
 import com.streamrelay.torrent.ui.theme.LocalFloatingBottomInset
@@ -69,7 +84,7 @@ import com.streamrelay.torrent.ui.theme.RelayBottomSheet
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayEmptyState
 import com.streamrelay.torrent.ui.theme.RelayPillChip
-import com.streamrelay.torrent.ui.theme.RelaySectionHeader
+import com.streamrelay.torrent.ui.theme.RelayProgressBar
 import com.streamrelay.torrent.ui.theme.RelayTextField
 import com.streamrelay.torrent.ui.theme.pressFeedback
 import com.streamrelay.torrent.ui.theme.tabular
@@ -77,6 +92,8 @@ import com.streamrelay.torrent.ui.theme.tabular
 @Composable
 fun DiscoverScreen(
     state: DiscoverUiState,
+    continueListeningBooks: List<AudiobookEntity> = emptyList(),
+    showInlineSearch: Boolean = false,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onSelectGenre: (String, String) -> Unit,
@@ -87,6 +104,8 @@ fun DiscoverScreen(
     onFindMagnet: (String, String, DiscoverBook?) -> Unit,
     onDismissSources: () -> Unit,
     onSelectSourceResult: (SourceResult) -> Unit,
+    onPlayBook: (AudiobookEntity) -> Unit = {},
+    onDismissContinue: (AudiobookEntity) -> Unit = {},
     onShowMessage: (String) -> Unit,
     onConsumeFeedback: () -> Unit
 ) {
@@ -119,168 +138,306 @@ fun DiscoverScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Borderless search bar + refresh button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            RelayTextField(
-                value = state.query,
-                onValueChange = onQueryChange,
-                placeholder = "Search audiobooks, authors",
-                isPill = true,
-                leadingIcon = {
-                    Icon(
-                        Icons.Filled.Search,
-                        contentDescription = null,
-                        tint = RelayColors.TextTertiary
+    val bottomInset = LocalFloatingBottomInset.current
+    val showFeatured = state.selectedGenreLabel == "Top Charts" && state.query.isBlank() && state.books.isNotEmpty()
+    val gridBooks = remember(state.books, showFeatured) { state.books }
+
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 148.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomInset),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        // Serif header row ("Discover" + "Fresh picks & latest releases" | Refresh pill)
+        item(key = "discover_header", span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Discover",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = RelayColors.TextPrimary
                     )
-                },
-                trailingIcon = if (state.query.isNotEmpty()) {
-                    {
+                    Text(
+                        text = "Fresh picks & latest releases",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RelayColors.TextTertiary
+                    )
+                }
+                Surface(
+                    color = RelayColors.SurfaceCard,
+                    border = GlassBorder,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onRefresh)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    ) {
                         Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "Clear search",
-                            tint = RelayColors.TextTertiary,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    onQueryChange("")
-                                    onSelectGenre(DiscoverRepository.GENRE_FILTERS.first().first, "")
-                                }
-                                .padding(4.dp)
+                            Icons.Filled.Refresh,
+                            contentDescription = "Refresh",
+                            tint = RelayColors.TextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Refresh",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RelayColors.TextPrimary
                         )
                     }
-                } else null,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                containerColor = RelayColors.SurfaceCard,
-                modifier = Modifier
-                    .weight(1f, fill = true)
-                    .widthIn(max = 680.dp)
-            )
-            FilledTonalIconButton(
-                onClick = onRefresh,
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = RelayColors.SurfaceCard,
-                    contentColor = RelayColors.TextPrimary
-                ),
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Refresh charts")
+                }
             }
         }
 
-        // Borderless tonal genre pills
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            DiscoverRepository.GENRE_FILTERS.forEach { (label, query) ->
-                RelayPillChip(
-                    label = label,
-                    selected = state.selectedGenreLabel == label,
-                    onClick = { onSelectGenre(label, query) }
+        // Mobile inline search bar (tablet uses global top search bar)
+        if (showInlineSearch) {
+            item(key = "inline_search", span = { GridItemSpan(maxLineSpan) }) {
+                RelayTextField(
+                    value = state.query,
+                    onValueChange = onQueryChange,
+                    placeholder = "Titles and authors",
+                    isPill = true,
+                    leadingIcon = {
+                        Icon(Icons.Filled.Search, contentDescription = null, tint = RelayColors.TextTertiary)
+                    },
+                    trailingIcon = if (state.query.isNotEmpty()) {
+                        {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Clear search",
+                                tint = RelayColors.TextTertiary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onQueryChange("")
+                                        onSelectGenre(DiscoverRepository.GENRE_FILTERS.first().first, "")
+                                    }
+                                    .padding(4.dp)
+                            )
+                        }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                    containerColor = RelayColors.SurfaceCard,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
 
-        val bottomInset = LocalFloatingBottomInset.current
-
-        when {
-            state.isLoading -> {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(bottom = bottomInset),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = RelayColors.Amber)
-                }
+        // Featured Today atmospheric hero banner
+        if (showFeatured && !state.isLoading && state.error == null) {
+            item(key = "featured", span = { GridItemSpan(maxLineSpan) }) {
+                FeaturedTodayBanner(
+                    book = state.books.first(),
+                    onFindMagnet = {
+                        val b = state.books.first()
+                        onFindMagnet(b.title, b.author, b)
+                    },
+                    onDetails = { onBookClick(state.books.first()) }
+                )
             }
+        }
 
-            state.error != null -> {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
-                    contentAlignment = Alignment.Center
-                ) {
-                    RelayEmptyState(
-                        icon = Icons.Filled.Refresh,
-                        title = "Couldn't load audiobooks",
-                        subtitle = state.error,
-                        tint = RelayColors.Coral,
-                        action = {
-                            Button(onClick = onRefresh, shape = CircleShape) {
-                                Text("Retry")
-                            }
-                        }
-                    )
-                }
+        // Continue listening horizontal row (matching Vyse screenshot 2)
+        if (continueListeningBooks.isNotEmpty()) {
+            item(key = "continue_header", span = { GridItemSpan(maxLineSpan) }) {
+                SerifSectionTitle(title = "Continue listening")
             }
-
-            state.books.isEmpty() -> {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
-                    contentAlignment = Alignment.Center
+            item(key = "continue_row", span = { GridItemSpan(maxLineSpan) }) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    RelayEmptyState(
-                        icon = Icons.Filled.Search,
-                        title = "No audiobooks found",
-                        subtitle = "Try another title, author or genre."
-                    )
-                }
-            }
-
-            else -> {
-                val showFeatured = state.selectedGenreLabel == "Top Charts" && state.query.isBlank()
-                val gridBooks = remember(state.books, showFeatured) {
-                    if (showFeatured) state.books.drop(1) else state.books
-                }
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 152.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomInset),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (showFeatured) {
-                        item(key = "featured", contentType = "featured", span = { GridItemSpan(maxLineSpan) }) {
-                            val top = state.books.first()
-                            FeaturedBookCard(
-                                book = top,
-                                onClick = { onBookClick(top) },
-                                onSaveWantToRead = { onSaveWantToRead(top) },
-                                onFindMagnet = { onFindMagnet(top.title, top.author, top) }
-                            )
-                        }
-                    }
-                    item(key = "header", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
-                        RelaySectionHeader(
-                            title = if (showFeatured) "Trending Audiobooks" else state.selectedGenreLabel,
-                            trailing = "${state.books.size} titles"
+                    items(continueListeningBooks, key = { "cont:${it.id}" }) { book ->
+                        ContinueListeningCard(
+                            book = book,
+                            onPlay = { onPlayBook(book) },
+                            onDismiss = { onDismissContinue(book) }
                         )
-                    }
-                    items(
-                        items = gridBooks,
-                        key = { it.id },
-                        contentType = { "book" }
-                    ) { book ->
-                        DiscoverBookCard(book = book, onClick = { onBookClick(book) })
                     }
                 }
             }
         }
+
+        // Trending & Bestsellers header + LIVE CHARTS pill
+        item(key = "trending_header", span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    SerifSectionTitle(
+                        title = if (state.query.isBlank() || state.selectedGenreLabel != "Top Charts") {
+                            "Trending & Bestsellers"
+                        } else {
+                            "Search Results"
+                        }
+                    )
+                    Text(
+                        text = "Live charts · Tap any book to search your sources",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RelayColors.TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 13.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = RelayColors.AmberSoft,
+                    border = BorderStroke(1.dp, RelayColors.Amber.copy(alpha = 0.3f)),
+                    shape = CircleShape
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.TrendingUp,
+                            contentDescription = null,
+                            tint = RelayColors.Amber,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "LIVE CHARTS",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 0.6.sp
+                            ),
+                            color = RelayColors.Amber
+                        )
+                    }
+                }
+            }
+        }
+
+        // Genre filter pills
+        item(key = "genre_pills", span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DiscoverRepository.GENRE_FILTERS.forEach { (label, query) ->
+                    val displayLabel = if (label == "Top Charts") "All Genres" else label
+                    RelayPillChip(
+                        label = displayLabel,
+                        selected = state.selectedGenreLabel == label,
+                        onClick = { onSelectGenre(label, query) }
+                    )
+                }
+            }
+        }
+
+        when {
+            state.isLoading -> {
+                item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = RelayColors.Amber)
+                    }
+                }
+            }
+
+            state.error != null -> {
+                item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RelayEmptyState(
+                            icon = Icons.Filled.Refresh,
+                            title = "Couldn't load audiobooks",
+                            subtitle = state.error,
+                            tint = RelayColors.Coral,
+                            action = {
+                                Button(
+                                    onClick = onRefresh,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = RelayColors.Amber,
+                                        contentColor = RelayColors.OnAmber
+                                    )
+                                ) {
+                                    Text("Retry")
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            state.books.isEmpty() -> {
+                item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RelayEmptyState(
+                            icon = Icons.Filled.Search,
+                            title = "No audiobooks found",
+                            subtitle = "Try another title, author or genre."
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                itemsIndexed(
+                    items = gridBooks,
+                    key = { _, book -> book.id },
+                    contentType = { _, _ -> "book" }
+                ) { index, book ->
+                    RankedDiscoverBookCard(
+                        rank = index + 1,
+                        book = book,
+                        onClick = { onBookClick(book) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SerifSectionTitle(title: String, modifier: Modifier = Modifier) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 3.dp, height = 18.dp)
+                .clip(CircleShape)
+                .background(RelayColors.Amber)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = RelayColors.TextPrimary
+        )
     }
 }
 
@@ -289,112 +446,180 @@ private fun shortTitle(title: String): String =
     title.substringBefore(": ").substringBefore(" (").trim().ifBlank { title }
 
 @Composable
-private fun FeaturedBookCard(
+private fun FeaturedTodayBanner(
     book: DiscoverBook,
-    onClick: () -> Unit,
-    onSaveWantToRead: () -> Unit,
-    onFindMagnet: () -> Unit
+    onFindMagnet: () -> Unit,
+    onDetails: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
-        color = RelayColors.SurfaceCard,
-        shape = RoundedCornerShape(20.dp),
+    val context = LocalPlatformContext.current
+    val bgRequest = remember(book.coverUrl, context) {
+        book.coverUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(24)
+                .precision(Precision.EXACT)
+                .build()
+        }
+    }
+    val shape = RoundedCornerShape(24.dp)
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .pressFeedback(interactionSource, pressedScale = 0.99f)
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .clip(shape)
+            .background(RelayColors.SurfaceCard)
+            .border(GlassBorder, shape)
+            .clickable(onClick = onDetails)
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CoverImage(
-                url = book.coverUrl,
-                contentDescription = book.title,
-                cornerRadius = 12.dp,
-                iconSize = 36.dp,
-                showBorder = false,
-                modifier = Modifier.size(120.dp)
+        // Cover-matched atmospheric gradient strictly inside the Featured banner
+        if (bgRequest != null) {
+            AsyncImage(
+                model = bgRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.52f,
+                modifier = Modifier.matchParentSize()
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0xF0111216),
+                                0.45f to Color(0xCC16161B),
+                                1.0f to Color(0x66120E0D)
+                            )
+                        )
+                    )
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Icon(
+                        Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = RelayColors.Amber,
+                        modifier = Modifier.size(13.dp)
+                    )
                     Text(
-                        text = "#1 trending",
-                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        text = "FEATURED TODAY",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            letterSpacing = 0.8.sp
+                        ),
                         color = RelayColors.Amber
                     )
-                    book.releaseDate?.takeIf { it.isNotBlank() }?.let {
+                }
+                book.genre?.takeIf { it.isNotBlank() }?.let { genre ->
+                    Surface(
+                        color = Color(0x55121216),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, Color(0x22D4AF6A))
+                    ) {
                         Text(
-                            text = "· $it",
-                            style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = RelayColors.TextTertiary
+                            text = genre.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 0.6.sp
+                            ),
+                            color = RelayColors.Amber,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
-                Text(
-                    text = shortTitle(book.title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = RelayColors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CoverImage(
+                    url = book.coverUrl,
+                    contentDescription = book.title,
+                    cornerRadius = 14.dp,
+                    iconSize = 36.dp,
+                    showBorder = false,
+                    modifier = Modifier.size(104.dp)
                 )
-                Text(
-                    text = listOfNotNull(book.author, book.genre)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = RelayColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                book.summary?.takeIf { it.isNotBlank() }?.let {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
                     Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RelayColors.TextTertiary,
+                        text = if (book.author.isNotBlank()) "${book.author} - ${shortTitle(book.title)}" else shortTitle(book.title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = RelayColors.TextPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onFindMagnet,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = RelayColors.Amber,
-                            contentColor = RelayColors.OnAmber
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.height(36.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Find Magnet", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = onSaveWantToRead,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = RelayColors.SurfaceHigh,
-                            contentColor = RelayColors.TextPrimary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.height(36.dp)
-                    ) {
-                        Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Save", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        val playInteraction = remember { MutableInteractionSource() }
+                        Button(
+                            onClick = onFindMagnet,
+                            interactionSource = playInteraction,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RelayColors.Amber,
+                                contentColor = RelayColors.OnAmber
+                            ),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .height(40.dp)
+                                .pressFeedback(playInteraction, pressedScale = 0.96f)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Find magnet", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                        }
+
+                        Surface(
+                            color = Color(0x88242228),
+                            border = GlassBorder,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDetails)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Info,
+                                    contentDescription = null,
+                                    tint = RelayColors.TextPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Details",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = RelayColors.TextPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -403,7 +628,117 @@ private fun FeaturedBookCard(
 }
 
 @Composable
-private fun DiscoverBookCard(
+private fun ContinueListeningCard(
+    book: AudiobookEntity,
+    onPlay: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val progress = if (book.durationMs > 0L) {
+        (book.positionMs.toFloat() / book.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val pct = (progress * 100).toInt()
+    val meta = if (book.durationMs > 0L) {
+        "$pct% · ${formatTimestamp(book.positionMs)}"
+    } else {
+        book.author.ifBlank { "Ready to play" }
+    }
+    val interaction = remember { MutableInteractionSource() }
+
+    Surface(
+        color = RelayColors.SurfaceCard,
+        border = GlassBorder,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .width(264.dp)
+            .pressFeedback(interaction, pressedScale = 0.98f)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onPlay)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CoverImage(
+                    url = book.coverUrl,
+                    contentDescription = book.title,
+                    cornerRadius = 10.dp,
+                    iconSize = 20.dp,
+                    decodeSizePx = 180,
+                    showBorder = false,
+                    modifier = Modifier.size(54.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                        color = RelayColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = RelayColors.TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(RelayColors.SurfaceHigh)
+                            .clickable(onClick = onDismiss)
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Hide",
+                            tint = RelayColors.TextTertiary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(RelayColors.AmberSoft)
+                            .clickable(onClick = onPlay)
+                    ) {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = "Play",
+                            tint = RelayColors.Amber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+            RelayProgressBar(
+                progress = progress,
+                color = RelayColors.Amber,
+                trackColor = RelayColors.SurfaceHighest,
+                height = 2.5.dp
+            )
+        }
+    }
+}
+
+@Composable
+private fun RankedDiscoverBookCard(
+    rank: Int,
     book: DiscoverBook,
     onClick: () -> Unit
 ) {
@@ -416,17 +751,36 @@ private fun DiscoverBookCard(
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        CoverImage(
-            url = book.coverUrl,
-            contentDescription = book.title,
-            cornerRadius = 12.dp,
-            iconSize = 36.dp,
-            decodeSizePx = 360,
-            showBorder = false,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-        )
+        ) {
+            CoverImage(
+                url = book.coverUrl,
+                contentDescription = book.title,
+                cornerRadius = 14.dp,
+                iconSize = 36.dp,
+                decodeSizePx = 360,
+                showBorder = false,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Numbered rank badge (#1, #2, #3...) matching screenshot 2
+            Surface(
+                color = Color(0xDCEAE5DC),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = "#$rank",
+                    style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 10.sp),
+                    color = Color(0xFF1A1713),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
         Column(
             modifier = Modifier.padding(horizontal = 2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -476,8 +830,9 @@ private fun BookDetailSheet(
                 CoverImage(
                     url = book.coverUrl,
                     contentDescription = book.title,
-                    cornerRadius = 18.dp,
+                    cornerRadius = 16.dp,
                     iconSize = 36.dp,
+                    showBorder = false,
                     modifier = Modifier.size(116.dp)
                 )
                 Column(
@@ -502,12 +857,8 @@ private fun BookDetailSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(top = 2.dp)
                     ) {
-                        book.genre?.takeIf { it.isNotBlank() }?.let {
-                            RelayBadgePill(it)
-                        }
-                        book.releaseDate?.takeIf { it.isNotBlank() }?.let {
-                            RelayBadgePill(it)
-                        }
+                        book.genre?.takeIf { it.isNotBlank() }?.let { RelayBadgePill(it) }
+                        book.releaseDate?.takeIf { it.isNotBlank() }?.let { RelayBadgePill(it) }
                     }
                 }
             }
@@ -516,7 +867,7 @@ private fun BookDetailSheet(
                 Surface(
                     color = RelayColors.SurfaceCard,
                     border = GlassBorder,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -545,7 +896,7 @@ private fun BookDetailSheet(
                 ) {
                     Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Want to Read", maxLines = 1)
+                    Text("Want to Listen", maxLines = 1)
                 }
                 Button(
                     onClick = onFindMagnet,
@@ -685,7 +1036,7 @@ fun SourceResultsSheet(
                             Surface(
                                 color = RelayColors.SurfaceCard,
                                 border = GlassBorder,
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
