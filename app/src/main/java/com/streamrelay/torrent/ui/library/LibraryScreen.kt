@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -50,7 +49,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,6 +64,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import com.streamrelay.torrent.core.player.AudioTrackCodec
 import com.streamrelay.torrent.core.player.PlayerState
 import com.streamrelay.torrent.data.local.AudiobookEntity
@@ -161,6 +165,9 @@ fun LibraryScreen(
 
         when (selectedTab) {
             LibraryShelfTab.NOW_PLAYING -> {
+                val otherInProgress = state.nowPlayingBooks.filterNot {
+                    state.playerState.hasActiveItem && it.id == state.playerState.currentBookId
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
@@ -237,11 +244,11 @@ fun LibraryScreen(
                                 onAction = onSyncChannel
                             )
                         }
-                    } else if (state.nowPlayingBooks.isNotEmpty()) {
+                    } else if (otherInProgress.isNotEmpty()) {
                         item {
                             RelaySectionHeader(title = "In Progress")
                         }
-                        items(state.nowPlayingBooks, key = { it.id }) { book ->
+                        items(otherInProgress, key = { it.id }) { book ->
                             LibraryBookCard(
                                 book = book,
                                 onPlay = { onPlayBook(book, null, null) },
@@ -379,6 +386,7 @@ fun LibraryScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FullPlayerHeroCard(
     playerState: PlayerState,
@@ -396,16 +404,15 @@ private fun FullPlayerHeroCard(
     val duration = playerState.durationMs.coerceAtLeast(1L)
     val shownPos = if (dragging) dragPos.toLong() else playerState.positionMs.coerceIn(0L, duration)
 
+    // Capped and centred so the controls stay within easy reach on tablets.
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
     BoxWithConstraints(
         modifier = Modifier
+            .widthIn(max = 960.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .border(GlassBorder, RoundedCornerShape(24.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(RelayColors.SurfaceHigh, RelayColors.SurfaceCard)
-                )
-            )
+            .clip(RoundedCornerShape(28.dp))
+            .border(GlassBorder, RoundedCornerShape(28.dp))
+            .background(RelayColors.SurfaceCard)
     ) {
         // Frosted backdrop: a tiny decode of the cover, stretched so it reads as a blur on every API level.
         playerState.currentCoverUrl?.takeIf { it.isNotBlank() }?.let { url ->
@@ -413,7 +420,7 @@ private fun FullPlayerHeroCard(
             val request = remember(url, context) {
                 ImageRequest.Builder(context)
                     .data(url)
-                    .size(32)
+                    .size(24)
                     .precision(Precision.EXACT)
                     .build()
             }
@@ -421,31 +428,37 @@ private fun FullPlayerHeroCard(
                 model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                alpha = 0.6f,
+                alpha = 0.45f,
                 modifier = Modifier.matchParentSize()
             )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(Brush.verticalGradient(listOf(Color(0x660B0C10), Color(0xD90B0C10))))
+                    .background(Brush.verticalGradient(listOf(Color(0x990B0C10), Color(0xEB0B0C10))))
             )
         }
 
         val isWide = maxWidth >= 600.dp
-        val controlsBlock: @Composable (Modifier) -> Unit = { mod ->
-            Column(
-                modifier = mod,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+
+        val artwork: @Composable (Dp) -> Unit = { side ->
+            CoverImage(
+                url = playerState.currentCoverUrl,
+                contentDescription = playerState.currentBookTitle,
+                cornerRadius = 20.dp,
+                iconSize = 64.dp,
+                modifier = Modifier
+                    .size(side)
+                    .shadow(24.dp, RoundedCornerShape(20.dp))
+            )
+        }
+
+        val controls: @Composable (Modifier) -> Unit = { mod ->
+            Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = playerState.currentBookTitle.ifBlank { "Now Playing" },
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.headlineSmall,
                             color = RelayColors.TextPrimary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
@@ -455,13 +468,15 @@ private fun FullPlayerHeroCard(
                                 text = playerState.currentBookAuthor,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = RelayColors.Amber,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (playerState.currentTrackTitle.isNotBlank()) {
+                        // A single-file book would only repeat its own title here.
+                        if (playerState.trackCount > 1) {
                             Text(
-                                text = "Track ${playerState.currentTrackIndex + 1}/${playerState.trackCount.coerceAtLeast(1)} · ${playerState.currentTrackTitle}",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "Track ${playerState.currentTrackIndex + 1} of ${playerState.trackCount} · ${playerState.currentTrackTitle}",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = RelayColors.TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -489,11 +504,16 @@ private fun FullPlayerHeroCard(
                             dragging = false
                         },
                         valueRange = 0f..duration.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = RelayColors.Amber,
-                            activeTrackColor = RelayColors.Amber,
-                            inactiveTrackColor = RelayColors.SurfaceHighest
-                        ),
+                        thumb = {
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(RelayColors.Amber))
+                        },
+                        track = {
+                            RelayProgressBar(
+                                progress = shownPos.toFloat() / duration.toFloat(),
+                                color = RelayColors.Amber,
+                                height = 5.dp
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(
@@ -502,19 +522,19 @@ private fun FullPlayerHeroCard(
                     ) {
                         Text(
                             formatTimestamp(shownPos),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = RelayColors.TextSecondary
                         )
                         if (playerState.isBuffering) {
                             Text(
                                 "Buffering…",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = RelayColors.Amber
                             )
                         }
                         Text(
-                            formatTimestamp(playerState.durationMs),
-                            style = MaterialTheme.typography.labelSmall,
+                            "-" + formatTimestamp((playerState.durationMs - shownPos).coerceAtLeast(0L)),
+                            style = MaterialTheme.typography.labelMedium,
                             color = RelayColors.TextSecondary
                         )
                     }
@@ -522,14 +542,24 @@ private fun FullPlayerHeroCard(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.spacedBy(
+                        if (isWide) 24.dp else 6.dp,
+                        Alignment.CenterHorizontally
+                    ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onPreviousTrack) {
                         Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track")
                     }
                     IconButton(onClick = { onSkipBy(-15_000L) }) {
-                        Icon(Icons.Filled.Replay10, contentDescription = "Back 15s")
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.Replay,
+                                contentDescription = "Back 15s",
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text("15", fontSize = 9.sp, modifier = Modifier.padding(top = 3.dp))
+                        }
                     }
                     FilledIconButton(
                         onClick = onTogglePlayPause,
@@ -537,24 +567,28 @@ private fun FullPlayerHeroCard(
                             containerColor = RelayColors.Amber,
                             contentColor = RelayColors.OnAmber
                         ),
-                        modifier = Modifier.size(56.dp)
+                        modifier = Modifier.size(72.dp)
                     ) {
                         if (playerState.isBuffering && !playerState.isPlaying) {
                             CircularProgressIndicator(
                                 color = RelayColors.OnAmber,
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.dp
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 3.dp
                             )
                         } else {
                             Icon(
                                 if (playerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(38.dp)
                             )
                         }
                     }
                     IconButton(onClick = { onSkipBy(30_000L) }) {
-                        Icon(Icons.Filled.Forward30, contentDescription = "Forward 30s")
+                        Icon(
+                            Icons.Filled.Forward30,
+                            contentDescription = "Forward 30s",
+                            modifier = Modifier.size(34.dp)
+                        )
                     }
                     IconButton(onClick = onNextTrack) {
                         Icon(Icons.Filled.SkipNext, contentDescription = "Next track")
@@ -562,93 +596,83 @@ private fun FullPlayerHeroCard(
                 }
 
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
                 ) {
-                    Text(
-                        "Speed",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RelayColors.TextTertiary,
-                        modifier = Modifier.padding(end = 4.dp)
+                    PlayerMenuChip(
+                        label = "Speed ${playerState.playbackSpeed}×",
+                        active = kotlin.math.abs(playerState.playbackSpeed - 1f) >= 0.05f,
+                        options = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f).map { it to "${it}×" },
+                        onSelect = onSetSpeed
                     )
-                    listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f).forEach { spd ->
-                        RelayPillChip(
-                            label = "${spd}×",
-                            selected = kotlin.math.abs(playerState.playbackSpeed - spd) < 0.05f,
-                            onClick = { onSetSpeed(spd) },
-                            unselectedContainer = RelayColors.SurfaceHighest
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val sleepLabel = if (playerState.sleepTimerRemainingMs > 0L) {
-                        "Sleep (${formatTimestamp(playerState.sleepTimerRemainingMs)})"
-                    } else {
-                        "Sleep"
-                    }
-                    Text(
-                        sleepLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RelayColors.TextTertiary,
-                        modifier = Modifier.padding(end = 4.dp)
+                    val sleeping = playerState.sleepTimerRemainingMs > 0L
+                    PlayerMenuChip(
+                        label = if (sleeping) {
+                            "Sleep ${formatTimestamp(playerState.sleepTimerRemainingMs)}"
+                        } else {
+                            "Sleep off"
+                        },
+                        active = sleeping,
+                        options = listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 45 to "45 min", 60 to "60 min"),
+                        onSelect = onSetSleepTimer
                     )
-                    listOf(0 to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (min, label) ->
-                        RelayPillChip(
-                            label = label,
-                            selected = min == 0 && playerState.sleepTimerRemainingMs == 0L,
-                            onClick = { onSetSleepTimer(min) },
-                            unselectedContainer = RelayColors.SurfaceHighest
-                        )
-                    }
                 }
             }
         }
 
         if (isWide) {
+            val side = if (maxWidth >= 800.dp) 300.dp else 220.dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    .padding(32.dp),
+                horizontalArrangement = Arrangement.spacedBy(36.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CoverImage(
-                    url = playerState.currentCoverUrl,
-                    contentDescription = playerState.currentBookTitle,
-                    cornerRadius = 18.dp,
-                    iconSize = 48.dp,
-                    modifier = Modifier.size(168.dp)
-                )
-                controlsBlock(Modifier.weight(1f))
+                artwork(side)
+                controls(Modifier.weight(1f))
             }
         } else {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                CoverImage(
-                    url = playerState.currentCoverUrl,
-                    contentDescription = playerState.currentBookTitle,
-                    cornerRadius = 18.dp,
-                    iconSize = 64.dp,
-                    modifier = Modifier
-                        .size(208.dp)
-                        .shadow(18.dp, RoundedCornerShape(18.dp))
+                artwork(240.dp)
+                controls(Modifier.fillMaxWidth())
+            }
+        }
+    }
+    }
+}
+
+/** Pill that shows the current setting and opens its choices in a menu. */
+@Composable
+private fun <T> PlayerMenuChip(
+    label: String,
+    active: Boolean,
+    options: List<Pair<T, String>>,
+    onSelect: (T) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        RelayPillChip(
+            label = label,
+            selected = active,
+            onClick = { expanded = true },
+            unselectedContainer = RelayColors.SurfaceHigh
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text) },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    }
                 )
-                controlsBlock(Modifier.fillMaxWidth())
             }
         }
     }
