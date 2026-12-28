@@ -84,6 +84,7 @@ import com.streamrelay.torrent.ui.discover.SourceResultsSheet
 import com.streamrelay.torrent.ui.library.LibraryScreen
 import com.streamrelay.torrent.ui.library.LibraryShelfTab
 import com.streamrelay.torrent.ui.library.LibraryViewModel
+import com.streamrelay.torrent.ui.library.PlayerBackdrop
 import com.streamrelay.torrent.ui.rss.RssScreen
 import com.streamrelay.torrent.ui.rss.RssViewModel
 import com.streamrelay.torrent.ui.theme.CoverImage
@@ -444,6 +445,15 @@ fun StreamRelayAppNav(
             .glassBackground()
     ) {
         val useRail = maxWidth >= 840.dp
+
+        // Behind the transparent bars and rail, so the cover colours fill the screen.
+        if (currentTab == AppTab.LIBRARY && libraryTab == LibraryShelfTab.NOW_PLAYING &&
+            libraryState.playerState.hasActiveItem
+        ) {
+            libraryState.playerState.currentCoverUrl?.takeIf { it.isNotBlank() }?.let {
+                PlayerBackdrop(coverUrl = it, modifier = Modifier.matchParentSize())
+            }
+        }
 
         if (useRail) {
             Row(modifier = Modifier.fillMaxSize()) {
