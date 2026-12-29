@@ -192,6 +192,49 @@ interface AudiobookDao {
         genre: String?
     )
 
+    @Query(
+        """UPDATE audiobooks
+           SET title = :title,
+               author = :author,
+               narrator = :narrator,
+               seriesName = :seriesName,
+               seriesIndex = :seriesIndex,
+               releaseYear = :releaseYear,
+               genre = :genre,
+               summary = :summary,
+               coverUrl = :coverUrl,
+               asin = :asin
+           WHERE id = :id"""
+    )
+    suspend fun updateBookMetadata(
+        id: String,
+        title: String,
+        author: String,
+        narrator: String,
+        seriesName: String?,
+        seriesIndex: Float?,
+        releaseYear: Int?,
+        genre: String?,
+        summary: String?,
+        coverUrl: String?,
+        asin: String?
+    )
+
+    @Query("UPDATE audiobooks SET chaptersJson = :chaptersJson WHERE id = :id")
+    suspend fun updateChapters(id: String, chaptersJson: String)
+
+    @Query("UPDATE audiobooks SET queueOrder = :queueOrder WHERE id = :id")
+    suspend fun updateQueueOrder(id: String, queueOrder: Int?)
+
+    @Query("SELECT * FROM audiobooks WHERE queueOrder IS NOT NULL ORDER BY queueOrder ASC")
+    fun observeQueuedBooks(): Flow<List<AudiobookEntity>>
+
+    @Query("SELECT * FROM audiobooks WHERE queueOrder IS NOT NULL ORDER BY queueOrder ASC")
+    suspend fun getQueuedBooks(): List<AudiobookEntity>
+
+    @Query("UPDATE audiobooks SET queueOrder = NULL WHERE queueOrder IS NOT NULL")
+    suspend fun clearQueue()
+
     @Query("DELETE FROM audiobooks WHERE id = :id")
     suspend fun deleteById(id: String)
 }
@@ -228,8 +271,25 @@ interface RssDao {
     @Query("SELECT * FROM rss_feeds WHERE id = :id")
     suspend fun feedById(id: String): RssFeedEntity?
 
-    @Query("UPDATE rss_feeds SET title = :title, lastFetchedAt = :fetchedAt, lastError = :error WHERE id = :id")
-    suspend fun updateFeedStatus(id: String, title: String, fetchedAt: Long, error: String?)
+    @Query(
+        """UPDATE rss_feeds
+           SET title = :title,
+               lastFetchedAt = :fetchedAt,
+               lastError = :error,
+               feedType = :feedType,
+               coverUrl = COALESCE(:coverUrl, coverUrl),
+               author = COALESCE(:author, author)
+           WHERE id = :id"""
+    )
+    suspend fun updateFeedStatus(
+        id: String,
+        title: String,
+        fetchedAt: Long,
+        error: String?,
+        feedType: String = RssFeedEntity.FEED_TYPE_TORRENT,
+        coverUrl: String? = null,
+        author: String? = null
+    )
 
     @Query("UPDATE rss_feeds SET lastError = :error, lastFetchedAt = :fetchedAt WHERE id = :id")
     suspend fun updateFeedError(id: String, error: String, fetchedAt: Long)
@@ -249,7 +309,8 @@ interface RssDao {
                coverUrl = COALESCE(:coverUrl, coverUrl),
                author = COALESCE(:author, author),
                formatTag = COALESCE(:formatTag, formatTag),
-               bitrateTag = COALESCE(:bitrateTag, bitrateTag)
+               bitrateTag = COALESCE(:bitrateTag, bitrateTag),
+               durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END
            WHERE id = :id"""
     )
     suspend fun updateItemMetadata(
@@ -261,15 +322,92 @@ interface RssDao {
         coverUrl: String?,
         author: String?,
         formatTag: String?,
-        bitrateTag: String?
+        bitrateTag: String?,
+        durationMs: Long = 0L
     )
+
+    @Query(
+        """UPDATE rss_items
+           SET positionMs = :positionMs,
+               durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END,
+               isPodcastPlayed = :played,
+               isRead = CASE WHEN :played = 1 THEN 1 ELSE isRead END
+           WHERE id = :id"""
+    )
+    suspend fun updateEpisodeProgress(id: String, positionMs: Long, durationMs: Long, played: Boolean)
+
+    @Query("UPDATE rss_items SET isPodcastPlayed = :played, isRead = :played WHERE id = :id")
+    suspend fun markEpisodePlayed(id: String, played: Boolean)
 
     @Query("SELECT id FROM rss_items WHERE feedId = :feedId")
     suspend fun existingItemIds(feedId: String): List<String>
 
-    @Query("SELECT * FROM rss_items ORDER BY publishedAt DESC LIMIT 300")
+    @Query("SELECT * FROM rss_items ORDER BY publishedAt DESC LIMIT 500")
     fun observeAllItems(): Flow<List<RssItemEntity>>
 
     @Query("UPDATE rss_items SET isRead = 1 WHERE id = :id")
     suspend fun markRead(id: String)
+}
+
+@Dao
+interface CollectionDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCollection(collection: CollectionEntity)
+
+    @Query("SELECT * FROM collections ORDER BY name COLLATE NOCASE ASC")
+    fun observeCollections(): Flow<List<CollectionEntity>>
+
+    @Query("SELECT * FROM collections ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getCollections(): List<CollectionEntity>
+
+    @Query("DELETE FROM collections WHERE id = :id")
+    suspend fun deleteCollection(id: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCollectionBook(entry: CollectionBookEntity)
+
+    @Query("SELECT * FROM collection_books ORDER BY collectionId ASC, position ASC")
+    fun observeAllCollectionBooks(): Flow<List<CollectionBookEntity>>
+
+    @Query("SELECT * FROM collection_books ORDER BY collectionId ASC, position ASC")
+    suspend fun getAllCollectionBooks(): List<CollectionBookEntity>
+
+    @Query("DELETE FROM collection_books WHERE collectionId = :collectionId AND audiobookId = :audiobookId")
+    suspend fun removeBook(collectionId: String, audiobookId: String)
+
+    @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM collection_books WHERE collectionId = :collectionId")
+    suspend fun nextPosition(collectionId: String): Int
+}
+
+@Dao
+interface ListenEventDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(event: ListenEventEntity)
+
+    @Query("SELECT * FROM listen_events ORDER BY createdAt DESC LIMIT 200")
+    fun observeRecent(): Flow<List<ListenEventEntity>>
+
+    @Query("SELECT * FROM listen_events WHERE audiobookId = :audiobookId ORDER BY createdAt DESC LIMIT 100")
+    fun observeForBook(audiobookId: String): Flow<List<ListenEventEntity>>
+
+    @Query("DELETE FROM listen_events WHERE id NOT IN (SELECT id FROM listen_events ORDER BY createdAt DESC LIMIT 500)")
+    suspend fun pruneOld()
+
+    @Query("DELETE FROM listen_events")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ListeningSessionDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(session: ListeningSessionEntity)
+
+    @Query("SELECT * FROM listening_sessions WHERE dateKey = :dateKey AND audiobookId = :audiobookId")
+    suspend fun get(dateKey: String, audiobookId: String): ListeningSessionEntity?
+
+    @Query("SELECT * FROM listening_sessions ORDER BY dateKey DESC")
+    fun observeAll(): Flow<List<ListeningSessionEntity>>
+
+    @Query("SELECT * FROM listening_sessions ORDER BY dateKey DESC")
+    suspend fun getAll(): List<ListeningSessionEntity>
 }

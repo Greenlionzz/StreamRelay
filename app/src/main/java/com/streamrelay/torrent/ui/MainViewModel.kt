@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.streamrelay.torrent.core.backup.BackupManager
 import com.streamrelay.torrent.core.discover.BookCoverLookup
 import com.streamrelay.torrent.core.discover.CoverMatchResult
 import com.streamrelay.torrent.core.discover.TorrentTitleParser
@@ -59,7 +60,8 @@ class MainViewModel(
     private val audiobookDao: AudiobookDao,
     private val appPreferences: AppPreferences,
     private val gistSyncManager: GistSyncManager,
-    private val bookCoverLookup: BookCoverLookup
+    private val bookCoverLookup: BookCoverLookup,
+    private val backupManager: BackupManager
 ) : AndroidViewModel(app) {
 
     private val transientError = MutableStateFlow<String?>(null)
@@ -261,15 +263,73 @@ class MainViewModel(
         )
     }
 
+    fun saveAutoSleepSettings(
+        enabled: Boolean,
+        startMinute: Int,
+        endMinute: Int,
+        durationMinutes: Int,
+        rewindSeconds: Int
+    ) = viewModelScope.launch {
+        appPreferences.saveAutoSleepSettings(enabled, startMinute, endMinute, durationMinutes, rewindSeconds)
+    }
+
+    fun saveGoalsAndQueueSettings(
+        autoPlayNextInSeries: Boolean,
+        yearlyBookGoal: Int,
+        dailyMinutesGoal: Int
+    ) = viewModelScope.launch {
+        appPreferences.saveGoalsAndQueueSettings(autoPlayNextInSeries, yearlyBookGoal, dailyMinutesGoal)
+    }
+
+    fun exportBackupToUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            val json = backupManager.exportJson()
+            app.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+            } ?: error("Unable to open destination file.")
+        }.onSuccess {
+            transientError.value = "Backup exported successfully"
+        }.onFailure { err ->
+            transientError.value = "Backup failed: ${err.message ?: "unknown error"}"
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            val raw = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: error("Unable to read backup file.")
+            backupManager.importJson(raw)
+        }.onSuccess { summary ->
+            transientError.value =
+                "Restored ${summary.booksRestored} books, ${summary.bookmarksRestored} bookmarks, ${summary.collectionsRestored} collections, ${summary.feedsRestored} feeds"
+        }.onFailure { err ->
+            transientError.value = "Restore failed: ${err.message ?: "invalid backup file"}"
+        }
+    }
+
+    fun onAppResumed() {
+        if (telegramClient.authState.value is TelegramAuthState.Ready) {
+            gistSyncManager.scheduleForegroundSync()
+        }
+    }
+
     fun saveGistSettings(token: String, gistId: String, autoSync: Boolean) = viewModelScope.launch {
-        appPreferences.saveGistSettings(token = token, gistId = gistId, autoSync = autoSync)
+        appPreferences.saveGistSettings(
+            token = token,
+            gistId = GistSyncManager.normalizeGistId(gistId),
+            autoSync = autoSync
+        )
     }
 
     fun syncGistNow(token: String? = null, gistId: String? = null, autoSync: Boolean? = null) {
         if (syncingGist.value) return
         viewModelScope.launch {
             if (token != null && gistId != null && autoSync != null) {
-                appPreferences.saveGistSettings(token = token, gistId = gistId, autoSync = autoSync)
+                appPreferences.saveGistSettings(
+                    token = token,
+                    gistId = GistSyncManager.normalizeGistId(gistId),
+                    autoSync = autoSync
+                )
             }
             syncingGist.value = true
             runCatching {

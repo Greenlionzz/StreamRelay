@@ -1,8 +1,12 @@
 package com.streamrelay.torrent.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import android.net.Uri
+import com.streamrelay.torrent.core.player.SleepTimerLogic
 import com.streamrelay.torrent.data.local.ChannelEntity
 import com.streamrelay.torrent.data.local.UserPrefs
 import com.streamrelay.torrent.ui.theme.GlassBorder
@@ -47,7 +53,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsDialog(
     prefs: UserPrefs,
@@ -55,6 +61,10 @@ fun SettingsDialog(
     syncingGist: Boolean = false,
     onSaveSources: (String, Boolean, String, Boolean, String) -> Unit,
     onSavePlaybackSettings: (Boolean, Boolean, Boolean, Int, Int) -> Unit,
+    onSaveAutoSleepSettings: (Boolean, Int, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
+    onSaveGoalsAndQueueSettings: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
+    onExportBackup: (Uri) -> Unit = {},
+    onImportBackup: (Uri) -> Unit = {},
     onSaveGistSettings: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onSyncGistNow: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onSelectDefaultChat: (Long) -> Unit,
@@ -73,11 +83,27 @@ fun SettingsDialog(
     var volumeBoost by remember(prefs.volumeBoostEnabled) { mutableStateOf(prefs.volumeBoostEnabled) }
     var skipBackSec by remember(prefs.skipBackSeconds) { mutableStateOf(prefs.skipBackSeconds) }
     var skipForwardSec by remember(prefs.skipForwardSeconds) { mutableStateOf(prefs.skipForwardSeconds) }
+    var autoSleepEnabled by remember(prefs.autoSleepEnabled) { mutableStateOf(prefs.autoSleepEnabled) }
+    var autoSleepStart by remember(prefs.autoSleepStartMinute) { mutableStateOf(prefs.autoSleepStartMinute) }
+    var autoSleepEnd by remember(prefs.autoSleepEndMinute) { mutableStateOf(prefs.autoSleepEndMinute) }
+    var autoSleepDuration by remember(prefs.autoSleepDurationMinutes) { mutableStateOf(prefs.autoSleepDurationMinutes) }
+    var sleepRewindSec by remember(prefs.sleepRewindSeconds) { mutableStateOf(prefs.sleepRewindSeconds) }
+    var autoPlayNext by remember(prefs.autoPlayNextInSeries) { mutableStateOf(prefs.autoPlayNextInSeries) }
+    var yearlyGoal by remember(prefs.yearlyBookGoal) { mutableStateOf(prefs.yearlyBookGoal) }
+    var dailyGoal by remember(prefs.dailyMinutesGoal) { mutableStateOf(prefs.dailyMinutesGoal) }
     var gistToken by remember(prefs.gistToken) { mutableStateOf(prefs.gistToken) }
     var gistId by remember(prefs.gistId) { mutableStateOf(prefs.gistId) }
     var gistAutoSync by remember(prefs.gistAutoSync) { mutableStateOf(prefs.gistAutoSync) }
     var newChannelTitle by remember { mutableStateOf("") }
     val syncDateFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> if (uri != null) onExportBackup(uri) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) onImportBackup(uri) }
 
     RelayBottomSheet(onDismiss = onDismiss) {
         Column(
@@ -412,7 +438,7 @@ fun SettingsDialog(
                         color = RelayColors.TextPrimary
                     )
                     Text(
-                        text = "Syncs Continue Listening positions, speeds, finished status, and bookmarks across devices via a private GitHub Gist.",
+                        text = "Syncs Continue Listening positions, uploaded book covers, speeds, finished status, and bookmarks across devices via a private GitHub Gist. Just enter the same token on both devices — it auto-finds your existing Gist.",
                         style = MaterialTheme.typography.labelSmall,
                         color = RelayColors.TextTertiary
                     )
@@ -426,7 +452,7 @@ fun SettingsDialog(
                     RelayTextField(
                         value = gistId,
                         onValueChange = { gistId = it },
-                        placeholder = "Gist ID (leave blank to auto-create)",
+                        placeholder = "Gist ID or URL (auto-finds existing)",
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(
@@ -488,6 +514,138 @@ fun SettingsDialog(
                 }
             }
 
+            // Auto Sleep Timer
+            Surface(
+                color = RelayColors.SurfaceCard,
+                border = GlassBorder,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto Sleep Timer", style = MaterialTheme.typography.titleMedium, color = RelayColors.TextPrimary)
+                            Text(
+                                "Auto-arm between ${SleepTimerLogic.formatMinuteOfDay(autoSleepStart)} and ${SleepTimerLogic.formatMinuteOfDay(autoSleepEnd)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+                        Switch(
+                            checked = autoSleepEnabled,
+                            onCheckedChange = { autoSleepEnabled = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = RelayColors.OnAmber, checkedTrackColor = RelayColors.Amber)
+                        )
+                    }
+                    if (autoSleepEnabled) {
+                        Text("Bedtime window start", style = MaterialTheme.typography.labelMedium, color = RelayColors.TextSecondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(21 * 60 to "21:00", 22 * 60 to "22:00", 22 * 60 + 30 to "22:30", 23 * 60 to "23:00").forEach { (m, label) ->
+                                RelayPillChip(label = label, selected = autoSleepStart == m, onClick = { autoSleepStart = m }, unselectedContainer = RelayColors.SurfaceHigh)
+                            }
+                        }
+                        Text("Duration", style = MaterialTheme.typography.labelMedium, color = RelayColors.TextSecondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(15, 20, 30, 45, 60).forEach { m ->
+                                RelayPillChip(label = "${m}m", selected = autoSleepDuration == m, onClick = { autoSleepDuration = m }, unselectedContainer = RelayColors.SurfaceHigh)
+                            }
+                        }
+                    }
+                    Text("Rewind after sleep pause", style = MaterialTheme.typography.labelMedium, color = RelayColors.TextSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Off", 15 to "15s", 30 to "30s", 60 to "1m", 120 to "2m").forEach { (sec, label) ->
+                            RelayPillChip(label = label, selected = sleepRewindSec == sec, onClick = { sleepRewindSec = sec }, unselectedContainer = RelayColors.SurfaceHigh)
+                        }
+                    }
+                }
+            }
+
+            // Queue & Goals
+            Surface(
+                color = RelayColors.SurfaceCard,
+                border = GlassBorder,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Queue & Goals", style = MaterialTheme.typography.titleMedium, color = RelayColors.TextPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-play next in series", style = MaterialTheme.typography.titleSmall)
+                            Text("Starts the next book in the same series when one finishes", style = MaterialTheme.typography.labelSmall, color = RelayColors.TextTertiary)
+                        }
+                        Switch(
+                            checked = autoPlayNext,
+                            onCheckedChange = { autoPlayNext = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = RelayColors.OnAmber, checkedTrackColor = RelayColors.Amber)
+                        )
+                    }
+                    Text("Daily listening goal", style = MaterialTheme.typography.labelMedium, color = RelayColors.TextSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(15, 30, 45, 60, 90).forEach { m ->
+                            RelayPillChip(label = "${m}m", selected = dailyGoal == m, onClick = { dailyGoal = m }, unselectedContainer = RelayColors.SurfaceHigh)
+                        }
+                    }
+                    Text("Yearly books goal", style = MaterialTheme.typography.labelMedium, color = RelayColors.TextSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(6, 12, 24, 36, 52).forEach { b ->
+                            RelayPillChip(label = "$b", selected = yearlyGoal == b, onClick = { yearlyGoal = b }, unselectedContainer = RelayColors.SurfaceHigh)
+                        }
+                    }
+                }
+            }
+
+            // Backup & Restore
+            Surface(
+                color = RelayColors.SurfaceCard,
+                border = GlassBorder,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Backup & Restore", style = MaterialTheme.typography.titleMedium, color = RelayColors.TextPrimary)
+                    Text(
+                        text = buildString {
+                            append("Exports library metadata, series, collections, chapters, bookmarks, RSS feeds, and listening stats. Telegram login & GitHub token are never included.")
+                            if (prefs.lastBackupAt > 0L) append("\nLast backup: ${syncDateFormat.format(Date(prefs.lastBackupAt))}")
+                        },
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = RelayColors.TextTertiary
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilledTonalButton(
+                            onClick = { exportLauncher.launch("streamrelay-backup.json") },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = RelayColors.SurfaceHigh, contentColor = RelayColors.TextPrimary),
+                            modifier = Modifier.weight(1f).height(44.dp)
+                        ) { Text("Export JSON") }
+                        FilledTonalButton(
+                            onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = RelayColors.SurfaceHigh, contentColor = RelayColors.AmberBright),
+                            modifier = Modifier.weight(1f).height(44.dp)
+                        ) { Text("Import JSON") }
+                    }
+                }
+            }
+
             // Account
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -513,6 +671,8 @@ fun SettingsDialog(
                     onClick = {
                         onSaveSources(abbUrl, abbEnabled, exttoUrl, exttoEnabled, country)
                         onSavePlaybackSettings(smartRewind, skipSilence, volumeBoost, skipBackSec, skipForwardSec)
+                        onSaveAutoSleepSettings(autoSleepEnabled, autoSleepStart, autoSleepEnd, autoSleepDuration, sleepRewindSec)
+                        onSaveGoalsAndQueueSettings(autoPlayNext, yearlyGoal, dailyGoal)
                         onSaveGistSettings(gistToken, gistId, gistAutoSync)
                         onDismiss()
                     },

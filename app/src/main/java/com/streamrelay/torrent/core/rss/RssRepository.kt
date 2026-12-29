@@ -43,6 +43,15 @@ class RssRepository(
         rssDao.markRead(itemId)
     }
 
+    suspend fun markEpisodePlayed(itemId: String, played: Boolean) = withContext(Dispatchers.IO) {
+        rssDao.markEpisodePlayed(itemId, played)
+    }
+
+    suspend fun updateEpisodeProgress(itemId: String, positionMs: Long, durationMs: Long, played: Boolean) =
+        withContext(Dispatchers.IO) {
+            rssDao.updateEpisodeProgress(itemId, positionMs, durationMs, played)
+        }
+
     suspend fun refreshFeed(feedId: String): Result<Int> = withContext(Dispatchers.IO) {
         val feed = rssDao.feedById(feedId)
             ?: return@withContext Result.failure(IllegalArgumentException("Feed not found"))
@@ -54,7 +63,10 @@ class RssRepository(
                 id = feed.id,
                 title = parsed.title.ifBlank { feed.title },
                 fetchedAt = now,
-                error = null
+                error = null,
+                feedType = if (parsed.isPodcast) RssFeedEntity.FEED_TYPE_PODCAST else RssFeedEntity.FEED_TYPE_TORRENT,
+                coverUrl = parsed.coverUrl,
+                author = parsed.author
             )
             val entities = parsed.items.map { item ->
                 RssItemEntity(
@@ -69,7 +81,8 @@ class RssRepository(
                     coverUrl = item.coverUrl,
                     author = item.author,
                     formatTag = item.formatTag,
-                    bitrateTag = item.bitrateTag
+                    bitrateTag = item.bitrateTag,
+                    durationMs = item.durationMs
                 )
             }
             if (entities.isNotEmpty()) {
@@ -85,7 +98,8 @@ class RssRepository(
                         coverUrl = item.coverUrl,
                         author = item.author,
                         formatTag = item.formatTag,
-                        bitrateTag = item.bitrateTag
+                        bitrateTag = item.bitrateTag,
+                        durationMs = item.durationMs
                     )
                 }
             }
@@ -140,7 +154,8 @@ class RssRepository(
                         coverUrl = item.coverUrl,
                         author = item.author,
                         formatTag = item.formatTag,
-                        bitrateTag = item.bitrateTag
+                        bitrateTag = item.bitrateTag,
+                        durationMs = item.durationMs
                     )
                 }
                 val newItems = entities.filter { it.id !in existingIds }

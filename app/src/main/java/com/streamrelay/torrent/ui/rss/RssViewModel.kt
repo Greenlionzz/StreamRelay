@@ -2,6 +2,7 @@ package com.streamrelay.torrent.ui.rss
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.streamrelay.torrent.core.player.PlayerController
 import com.streamrelay.torrent.core.rss.RssRepository
 import com.streamrelay.torrent.core.sources.AudiobookBaySource
 import com.streamrelay.torrent.core.sources.SourceResult
@@ -29,7 +30,8 @@ data class RssUiState(
 class RssViewModel(
     private val rssRepository: RssRepository,
     private val audiobookDao: AudiobookDao,
-    private val abbSource: AudiobookBaySource
+    private val abbSource: AudiobookBaySource,
+    private val playerController: PlayerController
 ) : ViewModel() {
 
     private val refreshing = MutableStateFlow(false)
@@ -66,6 +68,17 @@ class RssViewModel(
             message = msg
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RssUiState())
+
+    fun playPodcastEpisode(item: RssItemEntity) {
+        val feedTitle = state.value.feeds.firstOrNull { it.id == item.feedId }?.title ?: "Podcast"
+        playerController.playPodcastEpisode(item, feedTitle)
+    }
+
+    fun markEpisodePlayed(itemId: String, played: Boolean) {
+        viewModelScope.launch {
+            rssRepository.markEpisodePlayed(itemId, played)
+        }
+    }
 
     fun addFeed(url: String) {
         viewModelScope.launch {

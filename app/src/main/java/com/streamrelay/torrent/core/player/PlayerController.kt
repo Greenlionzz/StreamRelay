@@ -45,6 +45,9 @@ data class PlayerState(
     val playbackSpeed: Float = 1.0f,
     val sleepTimerRemainingMs: Long = 0L,
     val sleepAtTrackEnd: Boolean = false,
+    val sleepMode: Int = SleepTimerLogic.MODE_OFF,
+    val autoSleepArmed: Boolean = false,
+    val isPodcastEpisode: Boolean = false,
     val skipSilenceEnabled: Boolean = false,
     val volumeBoostEnabled: Boolean = false,
     val skipBackSeconds: Int = UserPrefs.DEFAULT_SKIP_BACK_SEC,
@@ -70,6 +73,8 @@ class PlayerController(
     private var tickerJob: Job? = null
     private var sleepEndMs: Long = 0L
     private var sleepAtTrackEnd: Boolean = false
+    private var sleepMode: Int = SleepTimerLogic.MODE_OFF
+    private var autoSleepArmed: Boolean = false
     private var smartRewindEnabled: Boolean = true
 
     private val _state = MutableStateFlow(PlayerState())
@@ -257,6 +262,49 @@ class PlayerController(
         }
     }
 
+    fun playPodcastEpisode(
+        item: com.streamrelay.torrent.data.local.RssItemEntity,
+        feedTitle: String
+    ) {
+        val streamUrl = item.audioUrl?.takeIf { it.isNotBlank() } ?: run {
+            _state.update { it.copy(errorMessage = "Episode has no streamable audio URL.") }
+            return
+        }
+        val extras = Bundle().apply {
+            putString(AudiobookPlaybackService.EXTRA_BOOK_ID, "pod:${item.id}")
+            putString(AudiobookPlaybackService.EXTRA_PODCAST_ITEM_ID, item.id)
+            putString(AudiobookPlaybackService.EXTRA_BOOK_TITLE, item.title)
+            putString(AudiobookPlaybackService.EXTRA_BOOK_AUTHOR, item.author ?: feedTitle)
+            putString(AudiobookPlaybackService.EXTRA_COVER_URL, item.coverUrl)
+            putInt(AudiobookPlaybackService.EXTRA_TRACK_INDEX, 0)
+            putInt(AudiobookPlaybackService.EXTRA_TRACK_COUNT, 1)
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(item.title)
+            .setArtist(item.author ?: feedTitle)
+            .setAlbumTitle(feedTitle)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
+            .apply {
+                item.coverUrl?.takeIf { it.isNotBlank() }?.let { setArtworkUri(Uri.parse(it)) }
+            }
+            .setExtras(extras)
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setMediaId("pod:${item.id}")
+            .setUri(Uri.parse(streamUrl))
+            .setMediaMetadata(metadata)
+            .build()
+
+        _state.update { it.copy(errorMessage = null, statusNotice = null) }
+        withController { mc ->
+            mc.setMediaItems(listOf(mediaItem), 0, item.positionMs.coerceAtLeast(0L))
+            mc.setPlaybackSpeed(1.0f)
+            mc.prepare()
+            mc.play()
+            syncFromController(mc)
+        }
+    }
+
     fun setSleepTimer(minutes: Int) = withController { mc ->
         val future = mc.sendCustomCommand(
             SessionCommand(AudiobookPlaybackService.CMD_SET_SLEEP_TIMER, Bundle.EMPTY),
@@ -266,12 +314,23 @@ class PlayerController(
             {
                 runCatching { future.get() }.onSuccess { res ->
                     sleepEndMs = res.extras.getLong(AudiobookPlaybackService.EXTRA_SLEEP_END_MS, 0L)
+                    sleepMode = res.extras.getInt(AudiobookPlaybackService.EXTRA_SLEEP_MODE, SleepTimerLogic.MODE_OFF)
                     sleepAtTrackEnd = res.extras.getBoolean(AudiobookPlaybackService.EXTRA_SLEEP_AT_TRACK_END, false)
+                    autoSleepArmed = res.extras.getBoolean(AudiobookPlaybackService.EXTRA_AUTO_SLEEP_ARMED, false)
                     updateSleepRemaining()
                 }
             },
             ContextCompat.getMainExecutor(context)
         )
+    }
+
+    fun extendSleepTimer(extraMinutes: Int = 5) {
+        val remMin = if (sleepEndMs > 0L) {
+            (((sleepEndMs - System.currentTimeMillis()).coerceAtLeast(0L) + 59_999L) / 60_000L).toInt()
+        } else {
+            0
+        }
+        setSleepTimer((remMin + extraMinutes).coerceIn(1, 180))
     }
 
     fun toggleSkipSilence() {
@@ -318,7 +377,9 @@ class PlayerController(
             {
                 runCatching { future.get() }.onSuccess { res ->
                     sleepEndMs = res.extras.getLong(AudiobookPlaybackService.EXTRA_SLEEP_END_MS, 0L)
+                    sleepMode = res.extras.getInt(AudiobookPlaybackService.EXTRA_SLEEP_MODE, SleepTimerLogic.MODE_OFF)
                     sleepAtTrackEnd = res.extras.getBoolean(AudiobookPlaybackService.EXTRA_SLEEP_AT_TRACK_END, false)
+                    autoSleepArmed = res.extras.getBoolean(AudiobookPlaybackService.EXTRA_AUTO_SLEEP_ARMED, false)
                     updateSleepRemaining()
                 }
             },
@@ -329,9 +390,14 @@ class PlayerController(
     private fun startTicker() {
         if (tickerJob?.isActive == true) return
         tickerJob = scope.launch {
+            var tick = 0
             while (isActive) {
-                controller?.let { syncFromController(it) }
+                controller?.let {
+                    syncFromController(it)
+                    if (tick % 4 == 0) fetchSleepTimer(it)
+                }
                 updateSleepRemaining()
+                tick++
                 delay(500L)
             }
         }
@@ -339,10 +405,25 @@ class PlayerController(
 
     private fun updateSleepRemaining() {
         val rem = if (sleepEndMs > 0L) (sleepEndMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
-        if (rem == 0L && sleepEndMs > 0L) sleepEndMs = 0L
+        if (rem == 0L && sleepEndMs > 0L) {
+            sleepEndMs = 0L
+            if (sleepMode > 0) sleepMode = SleepTimerLogic.MODE_OFF
+        }
         val current = _state.value
-        if (current.sleepTimerRemainingMs != rem || current.sleepAtTrackEnd != sleepAtTrackEnd) {
-            _state.update { it.copy(sleepTimerRemainingMs = rem, sleepAtTrackEnd = sleepAtTrackEnd) }
+        if (
+            current.sleepTimerRemainingMs != rem ||
+            current.sleepAtTrackEnd != sleepAtTrackEnd ||
+            current.sleepMode != sleepMode ||
+            current.autoSleepArmed != autoSleepArmed
+        ) {
+            _state.update {
+                it.copy(
+                    sleepTimerRemainingMs = rem,
+                    sleepAtTrackEnd = sleepAtTrackEnd,
+                    sleepMode = sleepMode,
+                    autoSleepArmed = autoSleepArmed
+                )
+            }
         }
     }
 
@@ -350,6 +431,7 @@ class PlayerController(
         val item = mc.currentMediaItem
         val extras = item?.mediaMetadata?.extras
         val duration = mc.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val isPodcast = extras?.getString(AudiobookPlaybackService.EXTRA_PODCAST_ITEM_ID) != null
         _state.update { current ->
             current.copy(
                 currentBookId = extras?.getString(AudiobookPlaybackService.EXTRA_BOOK_ID),
@@ -367,7 +449,8 @@ class PlayerController(
                 durationMs = duration,
                 isPlaying = mc.isPlaying,
                 isBuffering = mc.playbackState == Player.STATE_BUFFERING,
-                playbackSpeed = mc.playbackParameters.speed
+                playbackSpeed = mc.playbackParameters.speed,
+                isPodcastEpisode = isPodcast
             )
         }
     }

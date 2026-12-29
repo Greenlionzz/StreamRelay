@@ -230,6 +230,10 @@ fun StreamRelayAppNav(
             syncingGist = mainState.syncingGist,
             onSaveSources = mainViewModel::saveSources,
             onSavePlaybackSettings = mainViewModel::savePlaybackSettings,
+            onSaveAutoSleepSettings = mainViewModel::saveAutoSleepSettings,
+            onSaveGoalsAndQueueSettings = mainViewModel::saveGoalsAndQueueSettings,
+            onExportBackup = mainViewModel::exportBackupToUri,
+            onImportBackup = mainViewModel::importBackupFromUri,
             onSaveGistSettings = mainViewModel::saveGistSettings,
             onSyncGistNow = mainViewModel::syncGistNow,
             onSelectDefaultChat = mainViewModel::selectDefaultChat,
@@ -385,6 +389,7 @@ fun StreamRelayAppNav(
                             onPreviousTrack = libraryViewModel::previousTrack,
                             onSetSpeed = libraryViewModel::setSpeed,
                             onSetSleepTimer = libraryViewModel::setSleepTimer,
+                            onExtendSleepTimer = libraryViewModel::extendSleepTimer,
                             onToggleSkipSilence = libraryViewModel::toggleSkipSilence,
                             onToggleVolumeBoost = libraryViewModel::toggleVolumeBoost,
                             onCollapsePlayer = { isPlayerExpanded = false },
@@ -401,6 +406,29 @@ fun StreamRelayAppNav(
                                 discoverViewModel.searchSources(title = book.title, author = book.author)
                             },
                             onSyncChannel = libraryViewModel::syncChannel,
+                            onJumpToChapter = libraryViewModel::jumpToChapter,
+                            onJumpToHistoryEvent = { event ->
+                                libraryViewModel.jumpToHistoryEvent(event)
+                                isPlayerExpanded = true
+                            },
+                            onClearHistory = libraryViewModel::clearListenHistory,
+                            onFetchChapters = libraryViewModel::fetchChaptersForBook,
+                            onSaveChapters = libraryViewModel::saveChapters,
+                            onLookupRichMetadata = libraryViewModel::lookupRichMetadata,
+                            onSaveBookMetadata = libraryViewModel::saveBookMetadata,
+                            onCreateCollection = { name -> libraryViewModel.createCollection(name) },
+                            onDeleteCollection = libraryViewModel::deleteCollection,
+                            onAddBookToCollection = libraryViewModel::addBookToCollection,
+                            onPlayCollection = { collectionId ->
+                                libraryViewModel.playCollection(collectionId)
+                                isPlayerExpanded = true
+                            },
+                            onAddToQueue = libraryViewModel::addToQueue,
+                            onPlayNextInQueue = libraryViewModel::playNextInQueue,
+                            onRemoveFromQueue = libraryViewModel::removeFromQueue,
+                            onMoveQueueItem = libraryViewModel::moveQueueItem,
+                            onClearQueue = libraryViewModel::clearQueue,
+                            onSaveGoals = libraryViewModel::saveGoals,
                             onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                             onConsumeMessage = libraryViewModel::consumeMessage
                         )
@@ -441,6 +469,11 @@ fun StreamRelayAppNav(
                                 )
                             },
                             onSaveWantToRead = rssViewModel::saveToWantToRead,
+                            onPlayPodcastEpisode = { item ->
+                                rssViewModel.playPodcastEpisode(item)
+                                isPlayerExpanded = true
+                            },
+                            onMarkEpisodePlayed = rssViewModel::markEpisodePlayed,
                             onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                             onConsumeMessage = rssViewModel::consumeMessage
                         )
@@ -810,12 +843,21 @@ fun StreamRelayAppNav(
                     onPreviousTrack = libraryViewModel::previousTrack,
                     onSetSpeed = libraryViewModel::setSpeed,
                     onSetSleepTimer = libraryViewModel::setSleepTimer,
+                    onExtendSleepTimer = libraryViewModel::extendSleepTimer,
                     onToggleSkipSilence = libraryViewModel::toggleSkipSilence,
                     onToggleVolumeBoost = libraryViewModel::toggleVolumeBoost,
                     onAddBookmarkClick = { showPlayerBookmarkSheet = true },
                     onPlayBook = libraryViewModel::playBook,
                     onJumpToBookmark = libraryViewModel::jumpToBookmark,
                     onDeleteBookmark = libraryViewModel::deleteBookmark,
+                    onJumpToChapter = libraryViewModel::jumpToChapter,
+                    onJumpToHistoryEvent = libraryViewModel::jumpToHistoryEvent,
+                    onClearHistory = libraryViewModel::clearListenHistory,
+                    onFetchChapters = libraryViewModel::fetchChaptersForBook,
+                    onSaveChapters = libraryViewModel::saveChapters,
+                    onRemoveFromQueue = libraryViewModel::removeFromQueue,
+                    onMoveQueueItem = libraryViewModel::moveQueueItem,
+                    onClearQueue = libraryViewModel::clearQueue,
                     onCollapse = { isPlayerExpanded = false }
                 )
             }

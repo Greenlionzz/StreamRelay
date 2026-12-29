@@ -2,6 +2,7 @@ package com.streamrelay.torrent.core.sync
 
 import com.streamrelay.torrent.data.local.AudiobookEntity
 import com.streamrelay.torrent.data.local.BookmarkEntity
+import com.streamrelay.torrent.data.local.ListeningSessionEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -164,5 +165,139 @@ class GistSyncMergeTest {
         assertEquals("bm-new", outcome.bookmarksToInsert.first().id)
         assertEquals("b1", outcome.bookmarksToInsert.first().audiobookId)
         assertTrue(outcome.shouldPushRemote)
+    }
+
+    @Test
+    fun `pulls remote cover and author for freshly synced channel book lacking author`() {
+        val local = book(
+            id = "task:abc",
+            title = "The Calamity Club",
+            author = "",
+            infoHash = null,
+            taskId = "other-task-id",
+            shelf = AudiobookEntity.SHELF_CHANNEL,
+            positionMs = 0L,
+            lastPlayedAt = null
+        )
+        val remote = GistSyncPayload(
+            updatedAt = 25_000L,
+            items = listOf(
+                SyncedBookProgress(
+                    matchKey = "ih:deadbeef",
+                    infoHash = "deadbeef",
+                    title = "The Calamity Club",
+                    author = "Kathryn Stockett",
+                    coverUrl = "https://is1-ssl.mzstatic.com/cover600x600.jpg",
+                    summary = "Great story",
+                    genre = "Fiction",
+                    shelf = AudiobookEntity.SHELF_NOW_PLAYING,
+                    positionMs = 420_000L,
+                    updatedAt = 25_000L
+                )
+            )
+        )
+
+        val outcome = GistSyncMerge.merge(listOf(local), emptyList(), remote, nowMs = 30_000L)
+
+        assertEquals(1, outcome.localUpdates.size)
+        assertEquals(420_000L, outcome.localUpdates.first().second.positionMs)
+        assertEquals(1, outcome.metadataUpdates.size)
+        assertEquals("https://is1-ssl.mzstatic.com/cover600x600.jpg", outcome.metadataUpdates.first().coverUrl)
+        assertEquals("Kathryn Stockett", outcome.metadataUpdates.first().author)
+    }
+
+    @Test
+    fun `pushes local uploaded cover even before playback begins and fills missing remote cover`() {
+        val local = AudiobookEntity(
+            id = "task:1",
+            title = "Project Hail Mary",
+            author = "Andy Weir",
+            coverUrl = "https://img/phm.jpg",
+            infoHash = "cafebabe",
+            taskId = "1",
+            shelf = AudiobookEntity.SHELF_WANT_TO_READ,
+            tracksJson = "[{\"fileIndex\":0}]",
+            addedAt = 1_000L
+        )
+        val outcomeEmpty = GistSyncMerge.merge(listOf(local), emptyList(), null, nowMs = 2_000L)
+        assertTrue(outcomeEmpty.shouldPushRemote)
+        assertEquals("https://img/phm.jpg", outcomeEmpty.mergedPayload.items.first().coverUrl)
+
+        val remoteNoCover = GistSyncPayload(
+            updatedAt = 5_000L,
+            items = listOf(
+                SyncedBookProgress(
+                    matchKey = "ih:cafebabe",
+                    infoHash = "cafebabe",
+                    title = "Project Hail Mary",
+                    author = "",
+                    coverUrl = null,
+                    shelf = AudiobookEntity.SHELF_NOW_PLAYING,
+                    positionMs = 10_000L,
+                    updatedAt = 5_000L
+                )
+            )
+        )
+        val outcomeFill = GistSyncMerge.merge(listOf(local), emptyList(), remoteNoCover, nowMs = 6_000L)
+        assertTrue(outcomeFill.shouldPushRemote)
+        assertEquals("https://img/phm.jpg", outcomeFill.mergedPayload.items.first().coverUrl)
+        assertEquals("Andy Weir", outcomeFill.mergedPayload.items.first().author)
+    }
+
+    @Test
+    fun `normalizes bare gist id and full github gist url`() {
+        assertEquals(
+            "0123456789abcdef0123456789abcdef",
+            GistSyncManager.normalizeGistId("0123456789abcdef0123456789abcdef")
+        )
+        assertEquals(
+            "0123456789abcdef0123456789abcdef",
+            GistSyncManager.normalizeGistId("https://gist.github.com/Greenlionzz/0123456789abcdef0123456789abcdef/")
+        )
+        assertEquals("", GistSyncManager.normalizeGistId("   "))
+    }
+
+    @Test
+    fun `merges daily listening stats keeping max seconds per day and book key`() {
+        val local = book(id = "local-1", title = "Dune", infoHash = "aabbcc")
+        val localSessions = listOf(
+            ListeningSessionEntity("2026-12-29", "local-1", 600L, 10_000L),
+            ListeningSessionEntity("2026-12-28", "local-1", 1200L, 9_000L)
+        )
+        val remote = GistSyncPayload(
+            version = 2,
+            updatedAt = 20_000L,
+            items = listOf(
+                SyncedBookProgress(
+                    matchKey = "ih:aabbcc",
+                    infoHash = "aabbcc",
+                    title = "Dune",
+                    shelf = AudiobookEntity.SHELF_NOW_PLAYING,
+                    updatedAt = 10_000L
+                )
+            ),
+            dailyStats = listOf(
+                SyncedDailyStat("2026-12-29", "ih:aabbcc", 1800L, 20_000L),
+                SyncedDailyStat("2026-12-28", "ih:aabbcc", 300L, 5_000L)
+            )
+        )
+
+        val outcome = GistSyncMerge.merge(
+            localBooks = listOf(local),
+            localBookmarks = emptyList(),
+            remote = remote,
+            nowMs = 30_000L,
+            localSessions = localSessions
+        )
+
+        assertTrue(outcome.shouldPushRemote)
+        assertEquals(1, outcome.sessionsToUpsert.size)
+        assertEquals("2026-12-29", outcome.sessionsToUpsert.first().dateKey)
+        assertEquals("local-1", outcome.sessionsToUpsert.first().audiobookId)
+        assertEquals(1800L, outcome.sessionsToUpsert.first().secondsListened)
+
+        val mergedMap = outcome.mergedPayload.dailyStats.associateBy { it.dateKey }
+        assertEquals(1800L, mergedMap["2026-12-29"]?.secondsListened)
+        assertEquals(1200L, mergedMap["2026-12-28"]?.secondsListened)
     }
 }

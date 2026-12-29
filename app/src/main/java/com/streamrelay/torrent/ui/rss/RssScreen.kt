@@ -25,8 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Search
@@ -53,6 +55,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.streamrelay.torrent.core.player.ChapterCodec
+import com.streamrelay.torrent.data.local.RssFeedEntity
 import com.streamrelay.torrent.data.local.RssItemEntity
 import com.streamrelay.torrent.ui.theme.CoverImage
 import com.streamrelay.torrent.ui.theme.LocalFloatingBottomInset
@@ -61,11 +65,24 @@ import com.streamrelay.torrent.ui.theme.RelayBottomSheet
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayEmptyState
 import com.streamrelay.torrent.ui.theme.RelayPillChip
+import com.streamrelay.torrent.ui.theme.RelayProgressBar
 import com.streamrelay.torrent.ui.theme.RelayTextField
 import com.streamrelay.torrent.ui.theme.tabular
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private enum class RssFilter(val label: String) {
+    ALL("All"),
+    TORRENTS("Torrents"),
+    PODCASTS("Podcasts")
+}
+
+private enum class RssSort(val label: String) {
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    UNFINISHED("Unfinished")
+}
 
 @Composable
 fun RssScreen(
@@ -77,13 +94,33 @@ fun RssScreen(
     onTransferItem: (RssItemEntity) -> Unit,
     onSearchSources: (RssItemEntity) -> Unit,
     onSaveWantToRead: (RssItemEntity) -> Unit,
+    onPlayPodcastEpisode: (RssItemEntity) -> Unit = {},
+    onMarkEpisodePlayed: (String, Boolean) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit,
     onConsumeMessage: () -> Unit
 ) {
     var showAddSheet by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf(RssFilter.ALL) }
+    var sort by remember { mutableStateOf(RssSort.NEWEST) }
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
     val bottomInset = LocalFloatingBottomInset.current
     val showSourceBadge = state.feeds.size > 1
+    val feedTypes = remember(state.feeds) { state.feeds.associate { it.id to it.feedType } }
+    val visibleItems = remember(state.items, feedTypes, filter, sort) {
+        val filtered = state.items.filter { item ->
+            val isPod = item.isStreamableEpisode || feedTypes[item.feedId] == RssFeedEntity.FEED_TYPE_PODCAST
+            when (filter) {
+                RssFilter.ALL -> true
+                RssFilter.TORRENTS -> !isPod
+                RssFilter.PODCASTS -> isPod
+            }
+        }
+        when (sort) {
+            RssSort.NEWEST -> filtered.sortedByDescending { it.publishedAt }
+            RssSort.OLDEST -> filtered.sortedBy { it.publishedAt }
+            RssSort.UNFINISHED -> filtered.filter { !it.isPodcastPlayed }.sortedByDescending { it.publishedAt }
+        }
+    }
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -204,7 +241,34 @@ fun RssScreen(
             }
         }
 
-        if (state.items.isEmpty()) {
+        if (state.feeds.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RssFilter.entries.forEach { f ->
+                    RelayPillChip(
+                        label = f.label,
+                        selected = filter == f,
+                        onClick = { filter = f },
+                        unselectedContainer = RelayColors.SurfaceCard
+                    )
+                }
+                RssSort.entries.forEach { s ->
+                    RelayPillChip(
+                        label = s.label,
+                        selected = sort == s,
+                        onClick = { sort = s },
+                        unselectedContainer = RelayColors.SurfaceHigh
+                    )
+                }
+            }
+        }
+
+        if (visibleItems.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -213,8 +277,8 @@ fun RssScreen(
             ) {
                 RelayEmptyState(
                     icon = Icons.Filled.RssFeed,
-                    title = if (state.feeds.isEmpty()) "No RSS feeds added" else "No feed items yet",
-                    subtitle = "Add an audiobook RSS or Atom feed to see posters, metadata, and quick transfers."
+                    title = if (state.feeds.isEmpty()) "No RSS feeds added" else "No matching items",
+                    subtitle = "Add an audiobook or podcast RSS/Atom feed to stream episodes or transfer books."
                 )
             }
         } else {
@@ -225,7 +289,7 @@ fun RssScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(state.items, key = { it.id }, contentType = { "rss_item" }) { item ->
+                items(visibleItems, key = { it.id }, contentType = { "rss_item" }) { item ->
                     RssItemCard(
                         item = item,
                         dateLabel = dateFormat.format(Date(item.publishedAt)),
@@ -233,7 +297,9 @@ fun RssScreen(
                         isResolving = state.resolvingItemId == item.id,
                         onTransfer = { onTransferItem(item) },
                         onSearchSources = { onSearchSources(item) },
-                        onSaveWantToRead = { onSaveWantToRead(item) }
+                        onSaveWantToRead = { onSaveWantToRead(item) },
+                        onPlayEpisode = { onPlayPodcastEpisode(item) },
+                        onTogglePlayed = { onMarkEpisodePlayed(item.id, !item.isPodcastPlayed) }
                     )
                 }
                 if (state.canLoadMore) {
@@ -282,7 +348,9 @@ private fun RssItemCard(
     isResolving: Boolean,
     onTransfer: () -> Unit,
     onSearchSources: () -> Unit,
-    onSaveWantToRead: () -> Unit
+    onSaveWantToRead: () -> Unit,
+    onPlayEpisode: () -> Unit = {},
+    onTogglePlayed: () -> Unit = {}
 ) {
     Surface(
         color = RelayColors.SurfaceCard,
@@ -321,7 +389,8 @@ private fun RssItemCard(
                     )
                     val meta = listOfNotNull(
                         item.author?.takeIf { it.isNotBlank() },
-                        dateLabel
+                        dateLabel,
+                        item.durationMs.takeIf { it > 0L }?.let { ChapterCodec.formatMs(it) }
                     ).joinToString(" · ")
                     Text(
                         text = meta,
@@ -331,6 +400,7 @@ private fun RssItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     val hasPills = !item.magnetUri.isNullOrBlank() ||
+                        item.isStreamableEpisode ||
                         (showSourceBadge && item.isAbbDetailLink) ||
                         item.formatTag != null ||
                         item.bitrateTag != null
@@ -341,7 +411,13 @@ private fun RssItemCard(
                                 .padding(top = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (!item.magnetUri.isNullOrBlank()) {
+                            if (item.isStreamableEpisode) {
+                                RelayBadgePill(
+                                    text = if (item.isPodcastPlayed) "Played" else "Podcast",
+                                    containerColor = if (item.isPodcastPlayed) RelayColors.EmeraldSoft else RelayColors.CyanSoft,
+                                    contentColor = if (item.isPodcastPlayed) RelayColors.Emerald else RelayColors.Cyan
+                                )
+                            } else if (!item.magnetUri.isNullOrBlank()) {
                                 RelayBadgePill(
                                     text = "Magnet",
                                     containerColor = RelayColors.EmeraldSoft,
@@ -357,6 +433,14 @@ private fun RssItemCard(
                             item.formatTag?.let { RelayBadgePill(it) }
                             item.bitrateTag?.let { RelayBadgePill(it) }
                         }
+                    }
+                    if (item.isStreamableEpisode && item.positionMs > 0L && item.durationMs > 0L) {
+                        RelayProgressBar(
+                            progress = (item.positionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f),
+                            color = RelayColors.Amber,
+                            height = 4.dp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
                     }
                     item.summary?.takeIf { it.isNotBlank() }?.let {
                         Text(
@@ -378,21 +462,41 @@ private fun RssItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilledTonalIconButton(
-                    onClick = onSaveWantToRead,
+                    onClick = if (item.isStreamableEpisode) onTogglePlayed else onSaveWantToRead,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = RelayColors.SurfaceHigh,
-                        contentColor = RelayColors.TextSecondary
+                        containerColor = if (item.isStreamableEpisode && item.isPodcastPlayed) RelayColors.EmeraldSoft else RelayColors.SurfaceHigh,
+                        contentColor = if (item.isStreamableEpisode && item.isPodcastPlayed) RelayColors.Emerald else RelayColors.TextSecondary
                     ),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
-                        Icons.Filled.BookmarkAdd,
-                        contentDescription = "Save to Want to Read",
+                        if (item.isStreamableEpisode) Icons.Filled.Check else Icons.Filled.BookmarkAdd,
+                        contentDescription = if (item.isStreamableEpisode) "Mark played" else "Save to Want to Read",
                         modifier = Modifier.size(18.dp)
                     )
                 }
 
-                if (item.canTransferDirectly) {
+                if (item.isStreamableEpisode) {
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = onPlayEpisode,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RelayColors.Amber,
+                            contentColor = RelayColors.OnAmber
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (item.positionMs > 0L && !item.isPodcastPlayed) "Resume" else "Stream",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1
+                        )
+                    }
+                } else if (item.canTransferDirectly) {
                     IconButton(
                         onClick = onSearchSources,
                         modifier = Modifier.size(40.dp)

@@ -33,7 +33,16 @@ data class UserPrefs(
     val gistId: String = "",
     val gistAutoSync: Boolean = true,
     val gistLastSyncAt: Long = 0L,
-    val gistLastSyncStatus: String = ""
+    val gistLastSyncStatus: String = "",
+    val autoSleepEnabled: Boolean = false,
+    val autoSleepStartMinute: Int = DEFAULT_AUTO_SLEEP_START_MIN,
+    val autoSleepEndMinute: Int = DEFAULT_AUTO_SLEEP_END_MIN,
+    val autoSleepDurationMinutes: Int = DEFAULT_AUTO_SLEEP_DURATION_MIN,
+    val sleepRewindSeconds: Int = DEFAULT_SLEEP_REWIND_SEC,
+    val autoPlayNextInSeries: Boolean = true,
+    val yearlyBookGoal: Int = DEFAULT_YEARLY_BOOK_GOAL,
+    val dailyMinutesGoal: Int = DEFAULT_DAILY_MINUTES_GOAL,
+    val lastBackupAt: Long = 0L
 ) {
     val hasCredentials: Boolean
         get() = apiId > 0 && apiHash.isNotBlank()
@@ -47,6 +56,12 @@ data class UserPrefs(
         const val DEFAULT_COUNTRY = "us"
         const val DEFAULT_SKIP_BACK_SEC = 15
         const val DEFAULT_SKIP_FORWARD_SEC = 30
+        const val DEFAULT_AUTO_SLEEP_START_MIN = 22 * 60 + 30
+        const val DEFAULT_AUTO_SLEEP_END_MIN = 6 * 60
+        const val DEFAULT_AUTO_SLEEP_DURATION_MIN = 20
+        const val DEFAULT_SLEEP_REWIND_SEC = 30
+        const val DEFAULT_YEARLY_BOOK_GOAL = 12
+        const val DEFAULT_DAILY_MINUTES_GOAL = 30
     }
 }
 
@@ -74,7 +89,16 @@ class AppPreferences(private val context: Context) {
             gistId = data[KEY_GIST_ID].orEmpty(),
             gistAutoSync = data[KEY_GIST_AUTO_SYNC] ?: true,
             gistLastSyncAt = data[KEY_GIST_LAST_SYNC_AT] ?: 0L,
-            gistLastSyncStatus = data[KEY_GIST_LAST_SYNC_STATUS].orEmpty()
+            gistLastSyncStatus = data[KEY_GIST_LAST_SYNC_STATUS].orEmpty(),
+            autoSleepEnabled = data[KEY_AUTO_SLEEP_ENABLED] ?: false,
+            autoSleepStartMinute = (data[KEY_AUTO_SLEEP_START] ?: UserPrefs.DEFAULT_AUTO_SLEEP_START_MIN).coerceIn(0, 1439),
+            autoSleepEndMinute = (data[KEY_AUTO_SLEEP_END] ?: UserPrefs.DEFAULT_AUTO_SLEEP_END_MIN).coerceIn(0, 1439),
+            autoSleepDurationMinutes = (data[KEY_AUTO_SLEEP_DURATION] ?: UserPrefs.DEFAULT_AUTO_SLEEP_DURATION_MIN).coerceIn(5, 180),
+            sleepRewindSeconds = (data[KEY_SLEEP_REWIND_SEC] ?: UserPrefs.DEFAULT_SLEEP_REWIND_SEC).coerceIn(0, 300),
+            autoPlayNextInSeries = data[KEY_AUTO_PLAY_SERIES] ?: true,
+            yearlyBookGoal = (data[KEY_YEARLY_BOOK_GOAL] ?: UserPrefs.DEFAULT_YEARLY_BOOK_GOAL).coerceIn(1, 365),
+            dailyMinutesGoal = (data[KEY_DAILY_MINUTES_GOAL] ?: UserPrefs.DEFAULT_DAILY_MINUTES_GOAL).coerceIn(5, 480),
+            lastBackupAt = data[KEY_LAST_BACKUP_AT] ?: 0L
         )
     }
 
@@ -129,6 +153,38 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun saveAutoSleepSettings(
+        enabled: Boolean,
+        startMinute: Int,
+        endMinute: Int,
+        durationMinutes: Int,
+        rewindSeconds: Int
+    ) {
+        context.streamRelayStore.edit {
+            it[KEY_AUTO_SLEEP_ENABLED] = enabled
+            it[KEY_AUTO_SLEEP_START] = startMinute.coerceIn(0, 1439)
+            it[KEY_AUTO_SLEEP_END] = endMinute.coerceIn(0, 1439)
+            it[KEY_AUTO_SLEEP_DURATION] = durationMinutes.coerceIn(5, 180)
+            it[KEY_SLEEP_REWIND_SEC] = rewindSeconds.coerceIn(0, 300)
+        }
+    }
+
+    suspend fun saveGoalsAndQueueSettings(
+        autoPlayNextInSeries: Boolean,
+        yearlyBookGoal: Int,
+        dailyMinutesGoal: Int
+    ) {
+        context.streamRelayStore.edit {
+            it[KEY_AUTO_PLAY_SERIES] = autoPlayNextInSeries
+            it[KEY_YEARLY_BOOK_GOAL] = yearlyBookGoal.coerceIn(1, 365)
+            it[KEY_DAILY_MINUTES_GOAL] = dailyMinutesGoal.coerceIn(5, 480)
+        }
+    }
+
+    suspend fun recordBackupTimestamp(timestampMs: Long) {
+        context.streamRelayStore.edit { it[KEY_LAST_BACKUP_AT] = timestampMs }
+    }
+
     suspend fun saveGistSettings(token: String, gistId: String, autoSync: Boolean) {
         context.streamRelayStore.edit {
             it[KEY_GIST_TOKEN] = token.trim()
@@ -178,5 +234,14 @@ class AppPreferences(private val context: Context) {
         val KEY_GIST_AUTO_SYNC = booleanPreferencesKey("gist_auto_sync")
         val KEY_GIST_LAST_SYNC_AT = longPreferencesKey("gist_last_sync_at")
         val KEY_GIST_LAST_SYNC_STATUS = stringPreferencesKey("gist_last_sync_status")
+        val KEY_AUTO_SLEEP_ENABLED = booleanPreferencesKey("auto_sleep_enabled")
+        val KEY_AUTO_SLEEP_START = intPreferencesKey("auto_sleep_start_minute")
+        val KEY_AUTO_SLEEP_END = intPreferencesKey("auto_sleep_end_minute")
+        val KEY_AUTO_SLEEP_DURATION = intPreferencesKey("auto_sleep_duration_minutes")
+        val KEY_SLEEP_REWIND_SEC = intPreferencesKey("sleep_rewind_seconds")
+        val KEY_AUTO_PLAY_SERIES = booleanPreferencesKey("auto_play_next_in_series")
+        val KEY_YEARLY_BOOK_GOAL = intPreferencesKey("yearly_book_goal")
+        val KEY_DAILY_MINUTES_GOAL = intPreferencesKey("daily_minutes_goal")
+        val KEY_LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
     }
 }

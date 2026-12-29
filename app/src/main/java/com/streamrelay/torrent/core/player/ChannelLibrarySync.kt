@@ -1,5 +1,6 @@
 package com.streamrelay.torrent.core.player
 
+import com.streamrelay.torrent.core.discover.BookCoverLookup
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.ChunkManifest
 import com.streamrelay.torrent.core.pipeline.ChunkManifestCodec
@@ -25,9 +26,15 @@ data class SyncResult(
 class ChannelLibrarySync(
     private val telegramClient: TelegramClient,
     private val audiobookDao: AudiobookDao,
+    private val bookCoverLookup: BookCoverLookup? = null,
+    private val countryProvider: suspend () -> String = { "us" },
     private val clock: () -> Long = System::currentTimeMillis
 ) {
-    suspend fun syncChannel(chatId: Long, maxMessages: Int = DEFAULT_MAX_MESSAGES): SyncResult =
+    suspend fun syncChannel(
+        chatId: Long,
+        maxMessages: Int = DEFAULT_MAX_MESSAGES,
+        fetchMissingCovers: Boolean = true
+    ): SyncResult =
         withContext(Dispatchers.IO) {
             val docs = mutableListOf<RemoteDocument>()
             var fromMessageId = 0L
@@ -150,6 +157,10 @@ class ChannelLibrarySync(
                 }
             }
 
+            if (fetchMissingCovers && bookCoverLookup != null) {
+                enrichMissingCovers(maxLookups = MAX_COVER_LOOKUPS_PER_SYNC)
+            }
+
             CrashLogger.info(
                 TAG,
                 "Synced chat=$chatId docs=${docs.size} discovered=$discovered updated=$updated"
@@ -159,6 +170,42 @@ class ChannelLibrarySync(
                 discoveredBooks = discovered,
                 updatedBooks = updated
             )
+        }
+
+    /**
+     * Fetches missing poster covers (and author/summary/genre when blank) for synced channel books.
+     * Safe to run after Gist sync so exact covers chosen on another device are always preferred.
+     */
+    suspend fun enrichMissingCovers(maxLookups: Int = MAX_COVER_LOOKUPS_PER_SYNC): Int =
+        withContext(Dispatchers.IO) {
+            val lookup = bookCoverLookup ?: return@withContext 0
+            val candidates = audiobookDao.getAll()
+                .filter { it.hasPlayableAudio && it.coverUrl.isNullOrBlank() && it.title.isNotBlank() }
+                .take(maxLookups)
+            if (candidates.isEmpty()) return@withContext 0
+
+            val country = runCatching { countryProvider() }.getOrDefault("us")
+            var enriched = 0
+            for (book in candidates) {
+                val match = runCatching {
+                    lookup.lookup(rawQuery = book.title, authorHint = book.author, country = country)
+                        .matches.firstOrNull()
+                }.getOrNull() ?: continue
+                val cover = match.coverUrl?.takeIf { it.isNotBlank() } ?: continue
+                audiobookDao.enrichMetadataIfMissing(
+                    id = book.id,
+                    title = "",
+                    author = match.author,
+                    coverUrl = cover,
+                    summary = match.summary,
+                    genre = match.genre
+                )
+                enriched++
+            }
+            if (enriched > 0) {
+                CrashLogger.info(TAG, "Enriched $enriched synced book cover(s)")
+            }
+            enriched
         }
 
     /**
@@ -366,6 +413,7 @@ class ChannelLibrarySync(
         private const val DELETE_BATCH_SIZE = 100
         private const val DEFAULT_MAX_MESSAGES = 500
         private const val MAX_CHAIN_VISITS = 2_000
+        private const val MAX_COVER_LOOKUPS_PER_SYNC = 15
 
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4b", "m4a", "aac", "ogg", "opus", "flac", "wav", "wma", "webm"

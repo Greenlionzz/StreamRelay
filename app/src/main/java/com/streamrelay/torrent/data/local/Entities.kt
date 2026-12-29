@@ -69,7 +69,14 @@ data class AudiobookEntity(
     val playbackSpeed: Float = 1.0f,
     val addedAt: Long,
     val lastPlayedAt: Long? = null,
-    val finishedAt: Long? = null
+    val finishedAt: Long? = null,
+    val narrator: String = "",
+    val seriesName: String? = null,
+    val seriesIndex: Float? = null,
+    val releaseYear: Int? = null,
+    val asin: String? = null,
+    val chaptersJson: String = "[]",
+    val queueOrder: Int? = null
 ) {
     val hasPlayableAudio: Boolean
         get() = tracksJson.isNotBlank() && tracksJson != "[]"
@@ -114,8 +121,16 @@ data class RssFeedEntity(
     val title: String,
     val lastFetchedAt: Long? = null,
     val lastError: String? = null,
-    val addedAt: Long
-)
+    val addedAt: Long,
+    val feedType: String = FEED_TYPE_TORRENT,
+    val coverUrl: String? = null,
+    val author: String? = null
+) {
+    companion object {
+        const val FEED_TYPE_TORRENT = "TORRENT"
+        const val FEED_TYPE_PODCAST = "PODCAST"
+    }
+}
 
 @Entity(
     tableName = "rss_items",
@@ -142,11 +157,94 @@ data class RssItemEntity(
     val coverUrl: String? = null,
     val author: String? = null,
     val formatTag: String? = null,
-    val bitrateTag: String? = null
+    val bitrateTag: String? = null,
+    val durationMs: Long = 0L,
+    val positionMs: Long = 0L,
+    val isPodcastPlayed: Boolean = false
 ) {
     val isAbbDetailLink: Boolean
         get() = !link.isNullOrBlank() && link.contains("/abss/", ignoreCase = true)
 
     val canTransferDirectly: Boolean
         get() = !magnetUri.isNullOrBlank() || isAbbDetailLink
+
+    val isStreamableEpisode: Boolean
+        get() = !audioUrl.isNullOrBlank() &&
+            (audioUrl.startsWith("http://", ignoreCase = true) || audioUrl.startsWith("https://", ignoreCase = true))
 }
+
+@Entity(
+    tableName = "collections",
+    indices = [Index("name")]
+)
+data class CollectionEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String = "",
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "collection_books",
+    primaryKeys = ["collectionId", "audiobookId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = CollectionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["collectionId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = AudiobookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["audiobookId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("collectionId"), Index("audiobookId")]
+)
+data class CollectionBookEntity(
+    val collectionId: String,
+    val audiobookId: String,
+    val position: Int,
+    val addedAt: Long
+)
+
+@Entity(
+    tableName = "listen_events",
+    indices = [Index("audiobookId"), Index("createdAt")]
+)
+data class ListenEventEntity(
+    @PrimaryKey val id: String,
+    val audiobookId: String,
+    val bookTitle: String,
+    val eventType: String,
+    val trackIndex: Int,
+    val positionMs: Long,
+    val sourceDevice: String = "local",
+    val note: String? = null,
+    val createdAt: Long
+) {
+    companion object {
+        const val TYPE_PLAY = "PLAY"
+        const val TYPE_PAUSE = "PAUSE"
+        const val TYPE_SEEK = "SEEK"
+        const val TYPE_CHAPTER_CHANGE = "CHAPTER_CHANGE"
+        const val TYPE_SLEEP_PAUSE = "SLEEP_PAUSE"
+        const val TYPE_SYNC_APPLIED = "SYNC_APPLIED"
+        const val TYPE_FINISHED = "FINISHED"
+    }
+}
+
+@Entity(
+    tableName = "listening_sessions",
+    primaryKeys = ["dateKey", "audiobookId"],
+    indices = [Index("dateKey"), Index("audiobookId")]
+)
+data class ListeningSessionEntity(
+    val dateKey: String,
+    val audiobookId: String,
+    val secondsListened: Long,
+    val updatedAt: Long
+)

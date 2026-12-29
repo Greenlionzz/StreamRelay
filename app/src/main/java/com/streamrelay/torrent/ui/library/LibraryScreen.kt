@@ -47,6 +47,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -55,9 +58,13 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -80,6 +87,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -112,12 +120,17 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import com.streamrelay.torrent.core.discover.RichBookMetadata
+import com.streamrelay.torrent.core.player.AudioChapter
 import com.streamrelay.torrent.core.player.AudioTrack
 import com.streamrelay.torrent.core.player.AudioTrackCodec
 import com.streamrelay.torrent.core.player.AudiobookPlaybackService
+import com.streamrelay.torrent.core.player.ChapterCodec
 import com.streamrelay.torrent.core.player.PlayerState
+import com.streamrelay.torrent.core.player.SleepTimerLogic
 import com.streamrelay.torrent.data.local.AudiobookEntity
 import com.streamrelay.torrent.data.local.BookmarkEntity
+import com.streamrelay.torrent.data.local.ListenEventEntity
 import com.streamrelay.torrent.ui.ByteFormat
 import com.streamrelay.torrent.ui.SkipBackGlyph
 import com.streamrelay.torrent.ui.SkipForwardGlyph
@@ -140,6 +153,7 @@ private enum class LibrarySort(val label: String) {
     RECENT("Recent"),
     TITLE("Title"),
     AUTHOR("Author"),
+    SERIES("Series #"),
     PROGRESS("Progress")
 }
 
@@ -147,6 +161,11 @@ private fun LibraryShelfTab.displayLabel(): String = when (this) {
     LibraryShelfTab.NOW_PLAYING -> "In progress"
     LibraryShelfTab.CHANNEL -> "Channel"
     LibraryShelfTab.WANT_TO_READ -> "Want to listen"
+    LibraryShelfTab.SERIES -> "Series"
+    LibraryShelfTab.COLLECTIONS -> "Collections"
+    LibraryShelfTab.AUTHORS -> "Authors"
+    LibraryShelfTab.NARRATORS -> "Narrators"
+    LibraryShelfTab.GENRES -> "Genres"
     LibraryShelfTab.FINISHED -> "Finished"
     LibraryShelfTab.BOOKMARKS -> "Bookmarks"
 }
@@ -166,6 +185,7 @@ fun LibraryScreen(
     onPreviousTrack: () -> Unit,
     onSetSpeed: (Float) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
+    onExtendSleepTimer: (Int) -> Unit = {},
     onToggleSkipSilence: () -> Unit,
     onToggleVolumeBoost: () -> Unit,
     onCollapsePlayer: () -> Unit,
@@ -177,11 +197,33 @@ fun LibraryScreen(
     onDeleteBookmark: (String) -> Unit,
     onFindMagnet: (AudiobookEntity) -> Unit,
     onSyncChannel: () -> Unit,
+    onJumpToChapter: (AudioChapter) -> Unit = {},
+    onJumpToHistoryEvent: (ListenEventEntity) -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    onFetchChapters: (AudiobookEntity, String?) -> Unit = { _, _ -> },
+    onSaveChapters: (String, List<AudioChapter>) -> Unit = { _, _ -> },
+    onLookupRichMetadata: suspend (String, String) -> List<RichBookMetadata> = { _, _ -> emptyList() },
+    onSaveBookMetadata: (String, String, String, String, String?, Float?, Int?, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
+    onCreateCollection: (String) -> Unit = {},
+    onDeleteCollection: (String) -> Unit = {},
+    onAddBookToCollection: (String, String) -> Unit = { _, _ -> },
+    onPlayCollection: (String) -> Unit = {},
+    onAddToQueue: (String) -> Unit = {},
+    onPlayNextInQueue: (String) -> Unit = {},
+    onRemoveFromQueue: (String) -> Unit = {},
+    onMoveQueueItem: (String, Int) -> Unit = { _, _ -> },
+    onClearQueue: () -> Unit = {},
+    onSaveGoals: (Int, Int) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit,
     onConsumeMessage: () -> Unit
 ) {
     var showBookmarkSheet by remember { mutableStateOf(false) }
+    var showStatsSheet by remember { mutableStateOf(false) }
     var bookPendingDelete by remember { mutableStateOf<AudiobookEntity?>(null) }
+    var bookForActions by remember { mutableStateOf<AudiobookEntity?>(null) }
+    var bookForMetadata by remember { mutableStateOf<AudiobookEntity?>(null) }
+    var bookForChapters by remember { mutableStateOf<AudiobookEntity?>(null) }
+    var bookForCollection by remember { mutableStateOf<AudiobookEntity?>(null) }
     var sortOrder by remember { mutableStateOf(LibrarySort.RECENT) }
     var showShelfMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -213,6 +255,65 @@ fun LibraryScreen(
         )
     }
 
+    if (showStatsSheet) {
+        StatsSheet(
+            stats = state.stats,
+            yearlyBookGoal = state.yearlyBookGoal,
+            dailyMinutesGoal = state.dailyMinutesGoal,
+            onUpdateGoals = onSaveGoals,
+            onDismiss = { showStatsSheet = false }
+        )
+    }
+
+    bookForActions?.let { target ->
+        BookActionsSheet(
+            book = target,
+            onPlay = { onPlayBook(target, null, null) },
+            onPlayNext = { onPlayNextInQueue(target.id) },
+            onAddToQueue = { onAddToQueue(target.id) },
+            onEditMetadata = { bookForMetadata = target },
+            onEditChapters = { bookForChapters = target },
+            onAddToCollection = { bookForCollection = target },
+            onMoveShelf = { shelf -> onMoveShelf(target.id, shelf) },
+            onFindMagnet = { onFindMagnet(target) },
+            onDelete = { requestDelete(target) },
+            onDismiss = { bookForActions = null }
+        )
+    }
+
+    bookForMetadata?.let { target ->
+        BookMetadataEditorSheet(
+            book = target,
+            onLookupMetadata = onLookupRichMetadata,
+            onSave = { title, author, narrator, seriesName, seriesIndex, year, genre, summary, coverUrl, asin ->
+                onSaveBookMetadata(target.id, title, author, narrator, seriesName, seriesIndex, year, genre, summary, coverUrl, asin)
+            },
+            onDismiss = { bookForMetadata = null }
+        )
+    }
+
+    bookForChapters?.let { target ->
+        val latest = state.booksById[target.id] ?: target
+        ChapterEditorSheet(
+            book = latest,
+            initialChapters = ChapterCodec.decode(latest.chaptersJson),
+            isFetching = state.isFetchingChapters,
+            onFetchAudnexus = { asin -> onFetchChapters(latest, asin) },
+            onSave = { chapters -> onSaveChapters(latest.id, chapters) },
+            onDismiss = { bookForChapters = null }
+        )
+    }
+
+    bookForCollection?.let { target ->
+        AddToCollectionSheet(
+            bookTitle = target.title,
+            collections = state.collections,
+            onPickCollection = { colId -> onAddBookToCollection(colId, target.id) },
+            onCreateCollection = onCreateCollection,
+            onDismiss = { bookForCollection = null }
+        )
+    }
+
     bookPendingDelete?.let { target ->
         DeleteBookSheet(
             book = target,
@@ -239,12 +340,21 @@ fun LibraryScreen(
             onPreviousTrack = onPreviousTrack,
             onSetSpeed = onSetSpeed,
             onSetSleepTimer = onSetSleepTimer,
+            onExtendSleepTimer = onExtendSleepTimer,
             onToggleSkipSilence = onToggleSkipSilence,
             onToggleVolumeBoost = onToggleVolumeBoost,
             onAddBookmarkClick = { showBookmarkSheet = true },
             onPlayBook = onPlayBook,
             onJumpToBookmark = onJumpToBookmark,
             onDeleteBookmark = onDeleteBookmark,
+            onJumpToChapter = onJumpToChapter,
+            onJumpToHistoryEvent = onJumpToHistoryEvent,
+            onClearHistory = onClearHistory,
+            onFetchChapters = onFetchChapters,
+            onSaveChapters = onSaveChapters,
+            onRemoveFromQueue = onRemoveFromQueue,
+            onMoveQueueItem = onMoveQueueItem,
+            onClearQueue = onClearQueue,
             onCollapse = onCollapsePlayer
         )
         return
@@ -258,10 +368,22 @@ fun LibraryScreen(
             LibraryShelfTab.NOW_PLAYING -> state.allBooks.count { it.shelf == AudiobookEntity.SHELF_NOW_PLAYING || it.positionMs > 0L }
             LibraryShelfTab.CHANNEL -> state.channelBooks.size
             LibraryShelfTab.WANT_TO_READ -> state.wantToReadBooks.size
+            LibraryShelfTab.SERIES -> state.seriesGroups.size
+            LibraryShelfTab.COLLECTIONS -> state.collections.size
+            LibraryShelfTab.AUTHORS -> state.authorGroups.size
+            LibraryShelfTab.NARRATORS -> state.narratorGroups.size
+            LibraryShelfTab.GENRES -> state.genreGroups.size
             LibraryShelfTab.FINISHED -> state.finishedBooks.size
             LibraryShelfTab.BOOKMARKS -> state.bookmarks.size
         }
     }
+
+    val isBookGridTab = selectedTab in setOf(
+        LibraryShelfTab.NOW_PLAYING,
+        LibraryShelfTab.CHANNEL,
+        LibraryShelfTab.WANT_TO_READ,
+        LibraryShelfTab.FINISHED
+    )
 
     val rawBooks = remember(state.allBooks, selectedTab) {
         when (selectedTab) {
@@ -271,7 +393,7 @@ fun LibraryScreen(
             LibraryShelfTab.CHANNEL -> state.channelBooks
             LibraryShelfTab.WANT_TO_READ -> state.wantToReadBooks
             LibraryShelfTab.FINISHED -> state.finishedBooks
-            LibraryShelfTab.BOOKMARKS -> emptyList()
+            else -> emptyList()
         }
     }
 
@@ -279,27 +401,29 @@ fun LibraryScreen(
         val filtered = if (normalizedQuery.isEmpty()) rawBooks else {
             rawBooks.filter {
                 it.title.lowercase().contains(normalizedQuery) ||
-                    it.author.lowercase().contains(normalizedQuery)
+                    it.author.lowercase().contains(normalizedQuery) ||
+                    (it.seriesName?.lowercase()?.contains(normalizedQuery) == true)
             }
         }
         when (sortOrder) {
             LibrarySort.RECENT -> filtered.sortedByDescending { maxOf(it.lastPlayedAt ?: 0L, it.addedAt) }
             LibrarySort.TITLE -> filtered.sortedBy { it.title.lowercase() }
             LibrarySort.AUTHOR -> filtered.sortedBy { it.author.lowercase() }
+            LibrarySort.SERIES -> filtered.sortedWith(
+                compareBy<AudiobookEntity> { it.seriesName?.lowercase() ?: "zzz" }
+                    .thenBy { it.seriesIndex ?: Float.MAX_VALUE }
+                    .thenBy { it.title.lowercase() }
+            )
             LibrarySort.PROGRESS -> filtered.sortedByDescending {
                 if (it.durationMs > 0L) it.positionMs.toFloat() / it.durationMs.toFloat() else 0f
             }
         }
     }
 
-    val itemCountText = if (selectedTab == LibraryShelfTab.BOOKMARKS) {
-        "${state.bookmarks.size} ${if (state.bookmarks.size == 1) "Bookmark" else "Bookmarks"}"
-    } else {
-        "${visibleBooks.size} ${if (visibleBooks.size == 1) "Book" else "Books"}"
-    }
+    val itemCountText = "${countFor(selectedTab)} ${selectedTab.displayLabel()}"
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Vyse Library header: Serif "Library" + count | Shelf dropdown + Sort dropdown
+        // Vyse Library header: Serif "Library" + count | Stats pill + Shelf dropdown + Sort dropdown
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -307,7 +431,7 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Library",
                     style = MaterialTheme.typography.headlineSmall,
@@ -316,11 +440,40 @@ fun LibraryScreen(
                 Text(
                     text = itemCountText,
                     style = MaterialTheme.typography.bodySmall.tabular(),
-                    color = RelayColors.TextTertiary
+                    color = RelayColors.TextTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    color = RelayColors.AmberSoft,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { showStatsSheet = true }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.LocalFireDepartment,
+                            contentDescription = "Listening stats",
+                            tint = RelayColors.AmberBright,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "${state.stats.currentStreakDays}d",
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            color = RelayColors.AmberBright,
+                            maxLines = 1
+                        )
+                    }
+                }
+
                 Box {
                     Surface(
                         color = RelayColors.SurfaceCard,
@@ -333,11 +486,11 @@ fun LibraryScreen(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Text(
-                                text = "${selectedTab.displayLabel()} (${countFor(selectedTab)})",
-                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                text = selectedTab.displayLabel(),
+                                style = MaterialTheme.typography.labelMedium,
                                 color = RelayColors.TextPrimary,
                                 maxLines = 1
                             )
@@ -356,14 +509,7 @@ fun LibraryScreen(
                         containerColor = RelayColors.SurfaceCard,
                         shape = RoundedCornerShape(16.dp)
                     ) {
-                        val ordered = listOf(
-                            LibraryShelfTab.NOW_PLAYING,
-                            LibraryShelfTab.CHANNEL,
-                            LibraryShelfTab.WANT_TO_READ,
-                            LibraryShelfTab.FINISHED,
-                            LibraryShelfTab.BOOKMARKS
-                        )
-                        ordered.forEach { tab ->
+                        LibraryShelfTab.entries.forEach { tab ->
                             val isSelected = selectedTab == tab
                             DropdownMenuItem(
                                 text = {
@@ -382,7 +528,7 @@ fun LibraryScreen(
                     }
                 }
 
-                if (selectedTab != LibraryShelfTab.BOOKMARKS) {
+                if (isBookGridTab) {
                     Box {
                         Surface(
                             color = RelayColors.SurfaceCard,
@@ -394,8 +540,8 @@ fun LibraryScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Text(
                                     text = sortOrder.label,
@@ -449,103 +595,318 @@ fun LibraryScreen(
             label = "library_body",
             modifier = Modifier.weight(1f)
         ) { activeTab ->
-            if (activeTab == LibraryShelfTab.BOOKMARKS) {
-                if (state.bookmarks.isEmpty()) {
+            when (activeTab) {
+                LibraryShelfTab.BOOKMARKS -> {
+                    if (state.bookmarks.isEmpty()) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            EmptyShelfCard(
+                                icon = Icons.Filled.BookmarkBorder,
+                                title = "No bookmarks yet",
+                                subtitle = "While listening, tap the bookmark icon on the player to save a timestamped note."
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 320.dp),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomInset),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(state.bookmarks, key = { it.id }) { mark ->
+                                val book = state.booksById[mark.audiobookId]
+                                BookmarkRowCard(
+                                    mark = mark,
+                                    book = book,
+                                    onClick = { onJumpToBookmark(mark) },
+                                    onDelete = { onDeleteBookmark(mark.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                LibraryShelfTab.SERIES -> {
+                    val groups = state.seriesGroups
+                    if (groups.isEmpty()) {
+                        Box(
+                            Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            EmptyShelfCard(
+                                icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                title = "No series grouped yet",
+                                subtitle = "Open any book's menu → Edit details & cover to assign a Series and Book # (or pull from Audible)."
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 320.dp),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomInset),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(groups, key = { "series:${it.name}" }) { group ->
+                                Surface(
+                                    color = RelayColors.SurfaceCard,
+                                    shape = RoundedCornerShape(18.dp),
+                                    onClick = { group.nextBook?.let { onPlayBook(it, null, null) } },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CoverImage(
+                                            url = group.nextBook?.coverUrl ?: group.books.firstOrNull()?.coverUrl,
+                                            contentDescription = group.name,
+                                            cornerRadius = 12.dp,
+                                            showBorder = false,
+                                            modifier = Modifier.size(width = 64.dp, height = 84.dp)
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(group.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "${group.finishedCount} of ${group.totalCount} finished",
+                                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                                color = RelayColors.TextSecondary
+                                            )
+                                            RelayProgressBar(progress = group.progressFraction, color = RelayColors.Amber, height = 4.dp)
+                                            group.nextBook?.let { nxt ->
+                                                Text(
+                                                    "Next: ${nxt.title}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = RelayColors.AmberBright,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                LibraryShelfTab.COLLECTIONS -> {
+                    var newColName by remember { mutableStateOf("") }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RelayTextField(
+                                value = newColName,
+                                onValueChange = { newColName = it },
+                                placeholder = "New collection name",
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                enabled = newColName.isNotBlank(),
+                                onClick = { onCreateCollection(newColName); newColName = "" },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RelayColors.Amber,
+                                    contentColor = RelayColors.OnAmber
+                                ),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text("Create")
+                            }
+                        }
+                        if (state.collections.isEmpty()) {
+                            Box(
+                                Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                EmptyShelfCard(
+                                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                                    title = "No collections yet",
+                                    subtitle = "Group favorites, road-trip listens, or custom playlists here."
+                                )
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 320.dp),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomInset),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(state.collections, key = { it.id }) { col ->
+                                    val books = state.booksInCollection(col.id)
+                                    Surface(
+                                        color = RelayColors.SurfaceCard,
+                                        shape = RoundedCornerShape(18.dp),
+                                        onClick = { onPlayCollection(col.id) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            CoverImage(
+                                                url = books.firstOrNull()?.coverUrl,
+                                                contentDescription = col.name,
+                                                cornerRadius = 10.dp,
+                                                showBorder = false,
+                                                modifier = Modifier.size(56.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(col.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    "${books.size} ${if (books.size == 1) "book" else "books"}",
+                                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                                    color = RelayColors.TextTertiary
+                                                )
+                                            }
+                                            IconButton(onClick = { onDeleteCollection(col.id) }) {
+                                                Icon(Icons.Filled.Delete, contentDescription = "Delete collection", tint = RelayColors.TextTertiary, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                LibraryShelfTab.AUTHORS, LibraryShelfTab.NARRATORS, LibraryShelfTab.GENRES -> {
+                    val facets = when (activeTab) {
+                        LibraryShelfTab.AUTHORS -> state.authorGroups
+                        LibraryShelfTab.NARRATORS -> state.narratorGroups
+                        else -> state.genreGroups
+                    }
+                    if (facets.isEmpty()) {
+                        Box(
+                            Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            EmptyShelfCard(
+                                icon = Icons.Filled.Headphones,
+                                title = "No ${activeTab.displayLabel().lowercase()} yet",
+                                subtitle = "Add or fetch book details to browse your library by ${activeTab.displayLabel().lowercase()}."
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomInset),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(facets, key = { "${activeTab.name}:${it.name}" }) { group ->
+                                Surface(
+                                    color = RelayColors.SurfaceCard,
+                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = { group.books.firstOrNull { it.hasPlayableAudio }?.let { onPlayBook(it, null, null) } },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CoverImage(
+                                            url = group.books.firstOrNull()?.coverUrl,
+                                            contentDescription = group.name,
+                                            cornerRadius = 8.dp,
+                                            showBorder = false,
+                                            modifier = Modifier.size(44.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(group.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "${group.books.size} ${if (group.books.size == 1) "book" else "books"}",
+                                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                                color = RelayColors.TextTertiary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> if (visibleBooks.isEmpty()) {
+                    val (icon, title, subtitle, actionLabel, action) = when (activeTab) {
+                        LibraryShelfTab.CHANNEL -> EmptyMeta(
+                            Icons.Filled.CloudSync,
+                            "No uncategorized channel books",
+                            "Tap Sync Channel to scan your private Telegram channel for uploaded audiobooks.",
+                            "Sync Channel",
+                            onSyncChannel
+                        )
+                        LibraryShelfTab.WANT_TO_READ -> EmptyMeta(
+                            Icons.Filled.Headphones,
+                            "Want to listen is empty",
+                            "Save audiobooks from Discover or RSS feeds to keep track of them here.",
+                            null,
+                            null
+                        )
+                        LibraryShelfTab.FINISHED -> EmptyMeta(
+                            Icons.Filled.CheckCircle,
+                            "No finished audiobooks",
+                            "Audiobooks you complete or mark finished will appear here.",
+                            null,
+                            null
+                        )
+                        else -> EmptyMeta(
+                            Icons.Filled.Headphones,
+                            "Nothing in progress yet",
+                            "Sync your Telegram channel or play any audiobook to see it here.",
+                            "Sync Channel",
+                            onSyncChannel
+                        )
+                    }
                     Box(
-                        Modifier
+                        modifier = Modifier
                             .fillMaxSize()
                             .padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
                         contentAlignment = Alignment.Center
                     ) {
-                        EmptyShelfCard(
-                            icon = Icons.Filled.BookmarkBorder,
-                            title = "No bookmarks yet",
-                            subtitle = "While listening, tap the bookmark icon on the player to save a timestamped note."
-                        )
+                        EmptyShelfCard(icon, title, subtitle, actionLabel, action)
                     }
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 320.dp),
+                        columns = GridCells.Adaptive(minSize = 156.dp),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomInset),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
-                        items(state.bookmarks, key = { it.id }) { mark ->
-                            val book = state.booksById[mark.audiobookId]
-                            BookmarkRowCard(
-                                mark = mark,
+                        items(visibleBooks, key = { it.id }) { book ->
+                            VyseCoverGridItem(
                                 book = book,
-                                onClick = { onJumpToBookmark(mark) },
-                                onDelete = { onDeleteBookmark(mark.id) }
+                                onClick = {
+                                    if (book.hasPlayableAudio) {
+                                        onPlayBook(book, null, null)
+                                    } else {
+                                        onFindMagnet(book)
+                                    }
+                                },
+                                onMoreClick = { bookForActions = book },
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(RelayMotion.StateMs, easing = RelayMotion.EaseOut),
+                                    placementSpec = RelayMotion.settleSpring()
+                                )
                             )
                         }
-                    }
-                }
-            } else if (visibleBooks.isEmpty()) {
-                val (icon, title, subtitle, actionLabel, action) = when (activeTab) {
-                    LibraryShelfTab.CHANNEL -> EmptyMeta(
-                        Icons.Filled.CloudSync,
-                        "No uncategorized channel books",
-                        "Tap Sync Channel to scan your private Telegram channel for uploaded audiobooks.",
-                        "Sync Channel",
-                        onSyncChannel
-                    )
-                    LibraryShelfTab.WANT_TO_READ -> EmptyMeta(
-                        Icons.Filled.Headphones,
-                        "Want to listen is empty",
-                        "Save audiobooks from Discover or RSS feeds to keep track of them here.",
-                        null,
-                        null
-                    )
-                    LibraryShelfTab.FINISHED -> EmptyMeta(
-                        Icons.Filled.CheckCircle,
-                        "No finished audiobooks",
-                        "Audiobooks you complete or mark finished will appear here.",
-                        null,
-                        null
-                    )
-                    else -> EmptyMeta(
-                        Icons.Filled.Headphones,
-                        "Nothing in progress yet",
-                        "Sync your Telegram channel or play any audiobook to see it here.",
-                        "Sync Channel",
-                        onSyncChannel
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 24.dp, end = 24.dp, bottom = bottomInset),
-                    contentAlignment = Alignment.Center
-                ) {
-                    EmptyShelfCard(icon, title, subtitle, actionLabel, action)
-                }
-            } else {
-                // Pure clean cover grid matching Vyse screenshot 3!
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 156.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomInset),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
-                ) {
-                    items(visibleBooks, key = { it.id }) { book ->
-                        VyseCoverGridItem(
-                            book = book,
-                            onClick = {
-                                if (book.hasPlayableAudio) {
-                                    onPlayBook(book, null, null)
-                                } else {
-                                    onFindMagnet(book)
-                                }
-                            },
-                            onRemove = { requestDelete(book) },
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(RelayMotion.StateMs, easing = RelayMotion.EaseOut),
-                                placementSpec = RelayMotion.settleSpring()
-                            )
-                        )
                     }
                 }
             }
@@ -565,16 +926,20 @@ private data class EmptyMeta(
 private fun VyseCoverGridItem(
     book: AudiobookEntity,
     onClick: () -> Unit,
-    onRemove: () -> Unit,
+    onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val progress = if (book.durationMs > 0L) {
         (book.positionMs.toFloat() / book.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
     val pct = (progress * 100).toInt()
+    val seriesTag = book.seriesName?.takeIf { it.isNotBlank() }?.let { s ->
+        book.seriesIndex?.let { "$s #${it.toString().removeSuffix(".0")}" } ?: s
+    }
     val subtitle = when {
         progress > 0f && book.author.isNotBlank() -> "${book.author} · $pct%"
         progress > 0f -> "$pct% · ${formatTimestamp(book.positionMs)}"
+        seriesTag != null -> seriesTag
         book.author.isNotBlank() && !book.hasPlayableAudio -> "${book.author} · Queued"
         book.author.isNotBlank() -> book.author
         book.hasPlayableAudio -> if (book.totalSizeBytes > 0L) ByteFormat.bytes(book.totalSizeBytes) else "Ready"
@@ -603,7 +968,7 @@ private fun VyseCoverGridItem(
                 showBorder = false,
                 modifier = Modifier.fillMaxSize()
             )
-            // Circular remove "×" overlay in top-right matching Vyse screenshot 3
+            // Circular overflow menu button opening BookActionsSheet (Queue, Edit, Chapters, Collection, Delete)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -612,13 +977,13 @@ private fun VyseCoverGridItem(
                     .size(28.dp)
                     .clip(CircleShape)
                     .background(Color(0x9E0E0E12))
-                    .clickable(onClick = onRemove)
+                    .clickable(onClick = onMoreClick)
             ) {
                 Icon(
-                    Icons.Filled.Close,
-                    contentDescription = "Remove",
+                    Icons.Filled.MoreVert,
+                    contentDescription = "Book options",
                     tint = RelayColors.TextPrimary,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
             if (progress > 0f) {
@@ -775,16 +1140,28 @@ internal fun FullScreenNowPlaying(
     onPreviousTrack: () -> Unit,
     onSetSpeed: (Float) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
+    onExtendSleepTimer: (Int) -> Unit = {},
     onToggleSkipSilence: () -> Unit,
     onToggleVolumeBoost: () -> Unit,
     onAddBookmarkClick: () -> Unit,
     onPlayBook: (AudiobookEntity, Int?, Long?) -> Unit,
     onJumpToBookmark: (BookmarkEntity) -> Unit,
     onDeleteBookmark: (String) -> Unit,
+    onJumpToChapter: (AudioChapter) -> Unit = {},
+    onJumpToHistoryEvent: (ListenEventEntity) -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    onFetchChapters: (AudiobookEntity, String?) -> Unit = { _, _ -> },
+    onSaveChapters: (String, List<AudioChapter>) -> Unit = { _, _ -> },
+    onRemoveFromQueue: (String) -> Unit = {},
+    onMoveQueueItem: (String, Int) -> Unit = { _, _ -> },
+    onClearQueue: () -> Unit = {},
     onCollapse: () -> Unit
 ) {
     val playerState = state.playerState
     val scope = rememberCoroutineScope()
+    var showSleepSheet by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var showChapterEditor by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val dismissThresholdPx = remember(density) { with(density) { 112.dp.toPx() } }
     val velocityThreshold = remember(density) { with(density) { 800.dp.toPx() } }
@@ -898,22 +1275,73 @@ internal fun FullScreenNowPlaying(
                 )
             }
 
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x66221E1F))
-                    .border(GlassBorder, CircleShape)
-                    .clickable(onClick = onAddBookmarkClick)
-            ) {
-                Icon(
-                    Icons.Filled.BookmarkAdd,
-                    contentDescription = "Add bookmark",
-                    tint = RelayColors.Amber,
-                    modifier = Modifier.size(20.dp)
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x66221E1F))
+                        .border(GlassBorder, CircleShape)
+                        .clickable { showHistorySheet = true }
+                ) {
+                    Icon(
+                        Icons.Filled.History,
+                        contentDescription = "Listen history",
+                        tint = RelayColors.TextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x66221E1F))
+                        .border(GlassBorder, CircleShape)
+                        .clickable(onClick = onAddBookmarkClick)
+                ) {
+                    Icon(
+                        Icons.Filled.BookmarkAdd,
+                        contentDescription = "Add bookmark",
+                        tint = RelayColors.Amber,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
+        }
+
+        if (showSleepSheet) {
+            SleepTimerSheet(
+                playerState = playerState,
+                onSetSleepTimer = onSetSleepTimer,
+                onExtend = onExtendSleepTimer,
+                onDismiss = { showSleepSheet = false }
+            )
+        }
+
+        if (showHistorySheet) {
+            ListenHistorySheet(
+                events = state.listenHistory,
+                onJumpToEvent = onJumpToHistoryEvent,
+                onClear = onClearHistory,
+                onDismiss = { showHistorySheet = false }
+            )
+        }
+
+        if (showChapterEditor && activeBook != null) {
+            ChapterEditorSheet(
+                book = activeBook,
+                initialChapters = ChapterCodec.decode(activeBook.chaptersJson),
+                isFetching = state.isFetchingChapters,
+                onFetchAudnexus = { asin -> onFetchChapters(activeBook, asin) },
+                onSave = { chapters -> onSaveChapters(activeBook.id, chapters) },
+                onDismiss = { showChapterEditor = false }
+            )
+        }
+
+        val richChapters = remember(activeBook?.chaptersJson) {
+            activeBook?.let { ChapterCodec.decode(it.chaptersJson) }.orEmpty()
         }
 
         BoxWithConstraints(
@@ -945,7 +1373,7 @@ internal fun FullScreenNowPlaying(
                             onNextTrack = onNextTrack,
                             onPreviousTrack = onPreviousTrack,
                             onSetSpeed = onSetSpeed,
-                            onSetSleepTimer = onSetSleepTimer,
+                            onOpenSleepSheet = { showSleepSheet = true },
                             onToggleSkipSilence = onToggleSkipSilence,
                             onToggleVolumeBoost = onToggleVolumeBoost
                         )
@@ -956,11 +1384,22 @@ internal fun FullScreenNowPlaying(
                         onSelectPanelTab = { panelTab = it },
                         activeBook = activeBook,
                         tracks = tracks,
+                        chapters = richChapters,
+                        isFetchingChapters = state.isFetchingChapters,
                         currentTrackIndex = playerState.currentTrackIndex,
+                        currentPositionMs = playerState.positionMs,
                         bookmarks = bookBookmarks,
+                        queueBooks = state.upNextQueue,
                         onSelectTrack = { idx -> activeBook?.let { onPlayBook(it, idx, 0L) } },
+                        onSelectChapter = onJumpToChapter,
+                        onFetchChapters = { activeBook?.let { onFetchChapters(it, null) } },
+                        onEditChapters = { showChapterEditor = true },
                         onJumpToBookmark = onJumpToBookmark,
                         onDeleteBookmark = onDeleteBookmark,
+                        onPlayQueueBook = { b -> onPlayBook(b, null, null) },
+                        onMoveQueueItem = onMoveQueueItem,
+                        onRemoveFromQueue = onRemoveFromQueue,
+                        onClearQueue = onClearQueue,
                         modifier = Modifier
                             .weight(0.45f)
                             .fillMaxHeight()
@@ -985,7 +1424,7 @@ internal fun FullScreenNowPlaying(
                             onNextTrack = onNextTrack,
                             onPreviousTrack = onPreviousTrack,
                             onSetSpeed = onSetSpeed,
-                            onSetSleepTimer = onSetSleepTimer,
+                            onOpenSleepSheet = { showSleepSheet = true },
                             onToggleSkipSilence = onToggleSkipSilence,
                             onToggleVolumeBoost = onToggleVolumeBoost
                         )
@@ -996,11 +1435,22 @@ internal fun FullScreenNowPlaying(
                             onSelectPanelTab = { panelTab = it },
                             activeBook = activeBook,
                             tracks = tracks,
+                            chapters = richChapters,
+                            isFetchingChapters = state.isFetchingChapters,
                             currentTrackIndex = playerState.currentTrackIndex,
+                            currentPositionMs = playerState.positionMs,
                             bookmarks = bookBookmarks,
+                            queueBooks = state.upNextQueue,
                             onSelectTrack = { idx -> activeBook?.let { onPlayBook(it, idx, 0L) } },
+                            onSelectChapter = onJumpToChapter,
+                            onFetchChapters = { activeBook?.let { onFetchChapters(it, null) } },
+                            onEditChapters = { showChapterEditor = true },
                             onJumpToBookmark = onJumpToBookmark,
                             onDeleteBookmark = onDeleteBookmark,
+                            onPlayQueueBook = { b -> onPlayBook(b, null, null) },
+                            onMoveQueueItem = onMoveQueueItem,
+                            onRemoveFromQueue = onRemoveFromQueue,
+                            onClearQueue = onClearQueue,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 240.dp, max = 420.dp)
@@ -1023,7 +1473,7 @@ private fun NowPlayingControlsColumn(
     onNextTrack: () -> Unit,
     onPreviousTrack: () -> Unit,
     onSetSpeed: (Float) -> Unit,
-    onSetSleepTimer: (Int) -> Unit,
+    onOpenSleepSheet: () -> Unit,
     onToggleSkipSilence: () -> Unit,
     onToggleVolumeBoost: () -> Unit
 ) {
@@ -1226,25 +1676,18 @@ private fun NowPlayingControlsColumn(
                 options = listOf(0.75f, 0.9f, 1.0f, 1.1f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f).map { it to "${it}×" },
                 onSelect = onSetSpeed
             )
-            val sleeping = playerState.sleepTimerRemainingMs > 0L || playerState.sleepAtTrackEnd
+            val sleeping = playerState.sleepTimerRemainingMs > 0L || playerState.sleepMode != SleepTimerLogic.MODE_OFF
             val sleepLabel = when {
-                playerState.sleepAtTrackEnd -> "Track end"
+                playerState.sleepMode == SleepTimerLogic.MODE_END_OF_CHAPTER -> "Chapter end"
+                playerState.sleepMode == SleepTimerLogic.MODE_END_OF_NEXT_CHAPTER -> "Next chapter"
                 playerState.sleepTimerRemainingMs > 0L -> formatTimestamp(playerState.sleepTimerRemainingMs)
                 else -> "Sleep timer"
             }
-            PlayerControlMenuPill(
+            PlayerControlTogglePill(
                 icon = Icons.Filled.Bedtime,
                 label = sleepLabel,
                 active = sleeping,
-                options = listOf(
-                    0 to "Off",
-                    15 to "15 min",
-                    30 to "30 min",
-                    45 to "45 min",
-                    60 to "60 min",
-                    AudiobookPlaybackService.SLEEP_END_OF_TRACK to "End of track"
-                ),
-                onSelect = onSetSleepTimer
+                onClick = onOpenSleepSheet
             )
             PlayerControlTogglePill(
                 icon = Icons.Filled.GraphicEq,
@@ -1333,11 +1776,22 @@ private fun NowPlayingChaptersPanel(
     onSelectPanelTab: (Int) -> Unit,
     activeBook: AudiobookEntity?,
     tracks: List<AudioTrack>,
+    chapters: List<AudioChapter> = emptyList(),
+    isFetchingChapters: Boolean = false,
     currentTrackIndex: Int,
+    currentPositionMs: Long = 0L,
     bookmarks: List<BookmarkEntity>,
+    queueBooks: List<AudiobookEntity> = emptyList(),
     onSelectTrack: (Int) -> Unit,
+    onSelectChapter: (AudioChapter) -> Unit = {},
+    onFetchChapters: () -> Unit = {},
+    onEditChapters: () -> Unit = {},
     onJumpToBookmark: (BookmarkEntity) -> Unit,
     onDeleteBookmark: (String) -> Unit,
+    onPlayQueueBook: (AudiobookEntity) -> Unit = {},
+    onMoveQueueItem: (String, Int) -> Unit = { _, _ -> },
+    onRemoveFromQueue: (String) -> Unit = {},
+    onClearQueue: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -1352,8 +1806,11 @@ private fun NowPlayingChaptersPanel(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Pill toggle tabs: Chapters | Bookmarks (N)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Pill toggle tabs: Chapters | Bookmarks | Queue
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
                 PanelTabPill(
                     icon = Icons.AutoMirrored.Filled.FormatListBulleted,
                     label = "Chapters",
@@ -1362,133 +1819,244 @@ private fun NowPlayingChaptersPanel(
                 )
                 PanelTabPill(
                     icon = Icons.Filled.Bookmark,
-                    label = "Bookmarks (${bookmarks.size})",
+                    label = "Marks (${bookmarks.size})",
                     selected = panelTab == 1,
                     onClick = { onSelectPanelTab(1) }
                 )
+                PanelTabPill(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    label = "Queue (${queueBooks.size})",
+                    selected = panelTab == 2,
+                    onClick = { onSelectPanelTab(2) }
+                )
             }
 
-            if (panelTab == 0) {
-                if (tracks.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Single audio stream",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RelayColors.TextTertiary
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(tracks, key = { _, t -> "ch:${t.fileIndex}" }) { index, track ->
-                            val isCurrent = index == currentTrackIndex
-                            val rowBg = if (isCurrent) RelayColors.AmberSoft else Color.Transparent
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(rowBg)
-                                    .clickable { onSelectTrack(index) }
-                                    .padding(horizontal = 12.dp, vertical = 11.dp)
+            when (panelTab) {
+                0 -> {
+                    if (activeBook != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                enabled = !isFetchingChapters,
+                                onClick = onFetchChapters,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.width(24.dp)
-                                ) {
-                                    if (isCurrent) {
-                                        Icon(
-                                            Icons.Filled.GraphicEq,
-                                            contentDescription = "Playing",
-                                            tint = RelayColors.Amber,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "${index + 1}",
-                                            style = MaterialTheme.typography.labelSmall.tabular(),
-                                            color = RelayColors.TextTertiary
-                                        )
-                                    }
-                                }
                                 Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isCurrent) RelayColors.TextPrimary else RelayColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                                    if (isFetchingChapters) "Looking up…" else "Lookup chapters",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RelayColors.Amber
                                 )
+                            }
+                            TextButton(
+                                onClick = onEditChapters,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, tint = RelayColors.TextSecondary, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Edit", style = MaterialTheme.typography.labelSmall, color = RelayColors.TextSecondary)
+                            }
+                        }
+                    }
+
+                    if (chapters.isNotEmpty()) {
+                        val activeChapterIdx = ChapterCodec.resolveActiveIndex(chapters, currentTrackIndex, currentPositionMs)
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(chapters, key = { idx, c -> "ac:$idx:${c.startMs}" }) { index, chapter ->
+                                val isCurrent = index == activeChapterIdx
+                                val rowBg = if (isCurrent) RelayColors.AmberSoft else Color.Transparent
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(rowBg)
+                                        .clickable { onSelectChapter(chapter) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.width(24.dp)) {
+                                        if (isCurrent) {
+                                            Icon(Icons.Filled.GraphicEq, contentDescription = "Playing", tint = RelayColors.Amber, modifier = Modifier.size(16.dp))
+                                        } else {
+                                            Text("${index + 1}", style = MaterialTheme.typography.labelSmall.tabular(), color = RelayColors.TextTertiary)
+                                        }
+                                    }
+                                    Text(
+                                        text = chapter.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isCurrent) RelayColors.TextPrimary else RelayColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = ChapterCodec.formatMs(chapter.startMs),
+                                        style = MaterialTheme.typography.labelSmall.tabular(),
+                                        color = if (isCurrent) RelayColors.AmberBright else RelayColors.TextTertiary
+                                    )
+                                }
+                            }
+                        }
+                    } else if (tracks.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Single audio stream", style = MaterialTheme.typography.bodySmall, color = RelayColors.TextTertiary)
+                        }
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(tracks, key = { _, t -> "ch:${t.fileIndex}" }) { index, track ->
+                                val isCurrent = index == currentTrackIndex
+                                val rowBg = if (isCurrent) RelayColors.AmberSoft else Color.Transparent
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(rowBg)
+                                        .clickable { onSelectTrack(index) }
+                                        .padding(horizontal = 12.dp, vertical = 11.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.width(24.dp)) {
+                                        if (isCurrent) {
+                                            Icon(Icons.Filled.GraphicEq, contentDescription = "Playing", tint = RelayColors.Amber, modifier = Modifier.size(16.dp))
+                                        } else {
+                                            Text("${index + 1}", style = MaterialTheme.typography.labelSmall.tabular(), color = RelayColors.TextTertiary)
+                                        }
+                                    }
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isCurrent) RelayColors.TextPrimary else RelayColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            } else {
-                if (bookmarks.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Tap the bookmark icon above to save a timestamp.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RelayColors.TextTertiary,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(bookmarks, key = { "np_bm:${it.id}" }) { mark ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(RelayColors.SurfaceCard)
-                                    .clickable { onJumpToBookmark(mark) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = mark.label.ifBlank { "Bookmark" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = RelayColors.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    mark.note?.takeIf { it.isNotBlank() }?.let {
+
+                1 -> {
+                    if (bookmarks.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Tap the bookmark icon above to save a timestamp.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RelayColors.TextTertiary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                            items(bookmarks, key = { "np_bm:${it.id}" }) { mark ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(RelayColors.SurfaceCard)
+                                        .clickable { onJumpToBookmark(mark) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = it,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = RelayColors.TextTertiary,
+                                            text = mark.label.ifBlank { "Bookmark" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RelayColors.TextPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        mark.note?.takeIf { it.isNotBlank() }?.let {
+                                            Text(
+                                                text = it,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = RelayColors.TextTertiary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = formatTimestamp(mark.positionMs),
+                                        style = MaterialTheme.typography.labelSmall.tabular(),
+                                        color = RelayColors.Amber
+                                    )
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Delete bookmark",
+                                        tint = RelayColors.TextTertiary,
+                                        modifier = Modifier.size(18.dp).clickable { onDeleteBookmark(mark.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    if (queueBooks.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Queue is empty. Next book in the same series plays automatically when enabled.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RelayColors.TextTertiary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = onClearQueue, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                    Text("Clear queue", style = MaterialTheme.typography.labelSmall, color = RelayColors.TextTertiary)
+                                }
+                            }
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                                itemsIndexed(queueBooks, key = { _, b -> "q:${b.id}" }) { idx, book ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(RelayColors.SurfaceCard)
+                                            .clickable { onPlayQueueBook(book) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        CoverImage(
+                                            url = book.coverUrl,
+                                            contentDescription = book.title,
+                                            cornerRadius = 6.dp,
+                                            showBorder = false,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(book.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (book.author.isNotBlank()) {
+                                                Text(book.author, style = MaterialTheme.typography.labelSmall, color = RelayColors.TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        IconButton(enabled = idx > 0, onClick = { onMoveQueueItem(book.id, -1) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Filled.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(enabled = idx < queueBooks.lastIndex, onClick = { onMoveQueueItem(book.id, 1) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Filled.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(onClick = { onRemoveFromQueue(book.id) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Remove from queue", tint = RelayColors.TextTertiary, modifier = Modifier.size(16.dp))
+                                        }
                                     }
                                 }
-                                Text(
-                                    text = formatTimestamp(mark.positionMs),
-                                    style = MaterialTheme.typography.labelSmall.tabular(),
-                                    color = RelayColors.Amber
-                                )
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = "Delete bookmark",
-                                    tint = RelayColors.TextTertiary,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable { onDeleteBookmark(mark.id) }
-                                )
                             }
                         }
                     }

@@ -23,12 +23,16 @@ data class ParsedRssItem(
     val coverUrl: String? = null,
     val author: String? = null,
     val formatTag: String? = null,
-    val bitrateTag: String? = null
+    val bitrateTag: String? = null,
+    val durationMs: Long = 0L
 )
 
 data class ParsedRssFeed(
     val title: String,
-    val items: List<ParsedRssItem>
+    val items: List<ParsedRssItem>,
+    val isPodcast: Boolean = false,
+    val coverUrl: String? = null,
+    val author: String? = null
 )
 
 /**
@@ -80,6 +84,8 @@ object RssParser {
         val channel = firstChildByName(root, "channel") ?: root
         val baseUrl = baseOrigin(childText(channel, "link") ?: feedUrl)
         val feedTitle = childText(channel, "title")?.takeIf { it.isNotBlank() } ?: feedUrl
+        val feedCover = extractFeedCover(channel, baseUrl)
+        val feedAuthor = childText(channel, "author")?.let(::cleanText)?.takeIf { it.isNotBlank() }
 
         val items = childrenByName(channel, "item").mapIndexed { idx, item ->
             val title = childText(item, "title")?.let(::cleanText).orEmpty().ifBlank { "Untitled Item" }
@@ -114,14 +120,17 @@ object RssParser {
                 baseUrl = link?.let(::baseOrigin) ?: baseUrl,
                 enclosureUrl = encUrl,
                 enclosureType = encType
-            )
+            ) ?: feedCover
 
             val author = plainSummary?.let { WRITTEN_BY_REGEX.find(it)?.groupValues?.getOrNull(1)?.trim() }
                 ?.takeIf { it.isNotBlank() }
+                ?: childText(item, "author")?.let(::cleanText)?.takeIf { it.isNotBlank() }
+                ?: feedAuthor
                 ?: title.substringAfterLast(" - ", "").trim().takeIf { it.isNotBlank() && title.contains(" - ") }
             val formatTag = plainSummary?.let { FORMAT_REGEX.find(it)?.groupValues?.getOrNull(1)?.trim()?.uppercase(Locale.ROOT) }
             val bitrateTag = plainSummary?.let { BITRATE_REGEX.find(it)?.groupValues?.getOrNull(1)?.trim() }
             val summary = plainSummary?.let(::stripAbbMetadataHeader)?.takeIf { it.isNotBlank() }
+            val durationMs = parseDurationMs(childText(item, "duration"))
 
             val dateStr = childText(item, "pubDate") ?: childText(item, "date")
             val publishedAt = parseDate(dateStr) ?: System.currentTimeMillis()
@@ -138,10 +147,19 @@ object RssParser {
                 coverUrl = coverUrl,
                 author = author,
                 formatTag = formatTag,
-                bitrateTag = bitrateTag
+                bitrateTag = bitrateTag,
+                durationMs = durationMs
             )
         }
-        return ParsedRssFeed(title = feedTitle, items = items)
+        val audioCount = items.count { !it.audioUrl.isNullOrBlank() && it.magnetUri.isNullOrBlank() }
+        val isPodcast = audioCount > 0 && audioCount >= (items.size + 1) / 2
+        return ParsedRssFeed(
+            title = feedTitle,
+            items = items,
+            isPodcast = isPodcast,
+            coverUrl = feedCover,
+            author = feedAuthor
+        )
     }
 
     private fun parseAtom(feedUrl: String, root: Element): ParsedRssFeed {
@@ -249,6 +267,28 @@ object RssParser {
             }
         }
         return null
+    }
+
+    private fun extractFeedCover(channel: Element, baseUrl: String): String? {
+        for (node in childrenByName(channel, "image")) {
+            val href = node.getAttribute("href").trim()
+            if (href.isNotBlank()) return normalizeImageUrl(baseUrl, href)
+            val urlText = childText(node, "url")?.trim()
+            if (!urlText.isNullOrBlank()) return normalizeImageUrl(baseUrl, urlText)
+        }
+        return null
+    }
+
+    internal fun parseDurationMs(raw: String?): Long {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return 0L
+        val parts = text.split(':').mapNotNull { it.trim().toLongOrNull() }
+        return when (parts.size) {
+            1 -> (parts[0] * 1_000L).coerceAtLeast(0L)
+            2 -> ((parts[0] * 60L + parts[1]) * 1_000L).coerceAtLeast(0L)
+            3 -> ((parts[0] * 3600L + parts[1] * 60L + parts[2]) * 1_000L).coerceAtLeast(0L)
+            else -> 0L
+        }
     }
 
     private fun stripAbbMetadataHeader(plain: String): String {

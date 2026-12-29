@@ -262,6 +262,55 @@ class ChannelLibrarySyncTest {
             }
         }
 
+        override suspend fun updateBookMetadata(
+            id: String,
+            title: String,
+            author: String,
+            narrator: String,
+            seriesName: String?,
+            seriesIndex: Float?,
+            releaseYear: Int?,
+            genre: String?,
+            summary: String?,
+            coverUrl: String?,
+            asin: String?
+        ) {
+            map.value[id]?.let { existing ->
+                upsert(
+                    existing.copy(
+                        title = title,
+                        author = author,
+                        narrator = narrator,
+                        seriesName = seriesName,
+                        seriesIndex = seriesIndex,
+                        releaseYear = releaseYear,
+                        genre = genre,
+                        summary = summary,
+                        coverUrl = coverUrl,
+                        asin = asin
+                    )
+                )
+            }
+        }
+
+        override suspend fun updateChapters(id: String, chaptersJson: String) {
+            map.value[id]?.let { upsert(it.copy(chaptersJson = chaptersJson)) }
+        }
+
+        override suspend fun updateQueueOrder(id: String, queueOrder: Int?) {
+            map.value[id]?.let { upsert(it.copy(queueOrder = queueOrder)) }
+        }
+
+        override fun observeQueuedBooks(): Flow<List<AudiobookEntity>> =
+            map.map { m -> m.values.filter { it.queueOrder != null }.sortedBy { it.queueOrder } }
+
+        override suspend fun getQueuedBooks(): List<AudiobookEntity> =
+            map.value.values.filter { it.queueOrder != null }.sortedBy { it.queueOrder }
+
+        override suspend fun clearQueue() {
+            map.value = map.value.mapValues { (_, v) -> v.copy(queueOrder = null) }
+        }
+
         override suspend fun deleteById(id: String) {
             map.value = map.value - id
         }

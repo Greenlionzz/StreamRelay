@@ -142,4 +142,41 @@ class RssParserTest {
         )
         assertTrue(RssRepository.buildPageUrls("https://audiobookbay.lu/?feed=rss2&s=", 1).isEmpty())
     }
+
+    @Test
+    fun `detects podcast feed and parses itunes duration and cover`() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel>
+                <title>Tech Stories Podcast</title>
+                <itunes:author>Jane Doe</itunes:author>
+                <itunes:image href="https://cdn.example.com/pod-cover.jpg" />
+                <item>
+                  <title>Episode 1: Audio Engines</title>
+                  <guid>ep-1</guid>
+                  <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" length="99999" />
+                  <itunes:duration>1:05:30</itunes:duration>
+                  <pubDate>Tue, 29 Dec 2026 10:00:00 +0000</pubDate>
+                </item>
+                <item>
+                  <title>Episode 2: Short Note</title>
+                  <guid>ep-2</guid>
+                  <enclosure url="https://cdn.example.com/ep2.mp3" type="audio/mpeg" length="5555" />
+                  <itunes:duration>95</itunes:duration>
+                  <pubDate>Tue, 29 Dec 2026 11:00:00 +0000</pubDate>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val feed = RssParser.parse("https://example.com/podcast.xml", xml)
+        assertTrue(feed.isPodcast)
+        assertEquals("https://cdn.example.com/pod-cover.jpg", feed.coverUrl)
+        assertEquals("Jane Doe", feed.author)
+        assertEquals(2, feed.items.size)
+        assertEquals(3_930_000L, feed.items[0].durationMs)
+        assertEquals(95_000L, feed.items[1].durationMs)
+        assertEquals("https://cdn.example.com/ep1.mp3", feed.items[0].audioUrl)
+    }
 }
