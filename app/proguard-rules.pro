@@ -11,16 +11,11 @@
 # kotlinx.serialization metadata and generated serializers.
 -keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.**
--keepclassmembers class com.streamrelay.torrent.core.pipeline.** {
+-keepclassmembers class com.streamrelay.torrent.** {
     *** Companion;
     kotlinx.serialization.KSerializer serializer(...);
 }
--keepclassmembers class com.streamrelay.torrent.core.player.** {
-    *** Companion;
-    kotlinx.serialization.KSerializer serializer(...);
-}
--keep,includedescriptorclasses class com.streamrelay.torrent.core.pipeline.ChunkManifest$$serializer { *; }
--keep,includedescriptorclasses class com.streamrelay.torrent.core.player.*$$serializer { *; }
+-keep,includedescriptorclasses class com.streamrelay.torrent.**$$serializer { *; }
 -keep @kotlinx.serialization.Serializable class com.streamrelay.torrent.** { *; }
 
 # Jsoup HTML parser.

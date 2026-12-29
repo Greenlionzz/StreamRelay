@@ -132,8 +132,6 @@ abstract class StreamRelayDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `asin` TEXT")
                 db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `chaptersJson` TEXT NOT NULL DEFAULT '[]'")
                 db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `queueOrder` INTEGER")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_audiobooks_seriesName` ON `audiobooks` (`seriesName`)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_audiobooks_queueOrder` ON `audiobooks` (`queueOrder`)")
 
                 db.execSQL("ALTER TABLE `rss_feeds` ADD COLUMN `feedType` TEXT NOT NULL DEFAULT 'TORRENT'")
                 db.execSQL("ALTER TABLE `rss_feeds` ADD COLUMN `coverUrl` TEXT")
