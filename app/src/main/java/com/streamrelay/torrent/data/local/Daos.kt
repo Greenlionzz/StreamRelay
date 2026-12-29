@@ -174,6 +174,24 @@ interface AudiobookDao {
         infoHash: String?
     )
 
+    @Query(
+        """UPDATE audiobooks
+           SET title = CASE WHEN :title != '' THEN :title ELSE title END,
+               author = CASE WHEN author = '' THEN :author ELSE author END,
+               coverUrl = CASE WHEN coverUrl IS NULL OR coverUrl = '' THEN :coverUrl ELSE coverUrl END,
+               summary = CASE WHEN summary IS NULL OR summary = '' THEN :summary ELSE summary END,
+               genre = CASE WHEN genre IS NULL OR genre = '' THEN :genre ELSE genre END
+           WHERE id = :id"""
+    )
+    suspend fun enrichMetadataIfMissing(
+        id: String,
+        title: String,
+        author: String,
+        coverUrl: String?,
+        summary: String?,
+        genre: String?
+    )
+
     @Query("DELETE FROM audiobooks WHERE id = :id")
     suspend fun deleteById(id: String)
 }

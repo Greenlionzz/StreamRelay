@@ -4,6 +4,9 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.streamrelay.torrent.core.discover.BookCoverLookup
+import com.streamrelay.torrent.core.discover.CoverMatchResult
+import com.streamrelay.torrent.core.discover.TorrentTitleParser
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.service.TorrentPipelineService
@@ -55,7 +58,8 @@ class MainViewModel(
     private val channelDao: ChannelDao,
     private val audiobookDao: AudiobookDao,
     private val appPreferences: AppPreferences,
-    private val gistSyncManager: GistSyncManager
+    private val gistSyncManager: GistSyncManager,
+    private val bookCoverLookup: BookCoverLookup
 ) : AndroidViewModel(app) {
 
     private val transientError = MutableStateFlow<String?>(null)
@@ -296,12 +300,14 @@ class MainViewModel(
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
         val saveDir = File(app.cacheDir, "torrents/$id").apply { mkdirs() }
-        val displayName = linkedBook?.title?.takeIf { it.isNotBlank() } ?: if (isTorrentFile) {
-            File(sourceUri).name.ifBlank { "Torrent" }
+        val extractedName = TorrentTitleParser.extractRawName(sourceUri, isTorrentFile)
+        val displayName = linkedBook?.title?.takeIf { it.isNotBlank() }
+            ?: extractedName?.let { TorrentTitleParser.parseBookQuery(it).title.ifBlank { it } }
+            ?: if (isTorrentFile) "Torrent" else "Magnet Torrent"
+        val infoHash = if (!isTorrentFile) {
+            TorrentTitleParser.extractInfoHashFromMagnet(sourceUri)
         } else {
-            Regex("dn=([^&]+)").find(sourceUri)?.groupValues?.getOrNull(1)
-                ?.replace('+', ' ')
-                ?: "Magnet Torrent"
+            null
         }
 
         appPreferences.saveDefaultChat(targetChatId)
@@ -311,6 +317,7 @@ class MainViewModel(
             id = id,
             sourceUri = sourceUri.trim(),
             isTorrentFile = isTorrentFile,
+            infoHash = infoHash,
             name = displayName,
             targetChatId = targetChatId,
             saveDir = saveDir.absolutePath,
@@ -335,12 +342,23 @@ class MainViewModel(
                     shelf = AudiobookEntity.SHELF_WANT_TO_READ,
                     sourceChatId = targetChatId,
                     taskId = id,
+                    infoHash = infoHash,
                     addedAt = now
                 )
             )
         }
 
         TorrentPipelineService.start(app, id)
+    }
+
+    suspend fun extractTorrentName(sourceUri: String, isTorrentFile: Boolean): String? =
+        withContext(Dispatchers.IO) {
+            TorrentTitleParser.extractRawName(sourceUri, isTorrentFile)
+        }
+
+    suspend fun lookupBookCovers(query: String, authorHint: String = ""): CoverMatchResult {
+        val country = runCatching { appPreferences.prefs.first().discoverCountry }.getOrDefault("us")
+        return bookCoverLookup.lookup(rawQuery = query, authorHint = authorHint, country = country)
     }
 
     fun pauseTorrent(id: String) = TorrentPipelineService.pause(app, id)

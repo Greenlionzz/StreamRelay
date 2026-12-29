@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,14 +30,18 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -57,8 +62,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,12 +82,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.streamrelay.torrent.core.discover.CoverMatchResult
+import com.streamrelay.torrent.core.discover.DiscoverBook
+import com.streamrelay.torrent.core.discover.TorrentTitleParser
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.data.local.ChannelEntity
 import com.streamrelay.torrent.data.local.TorrentTaskEntity
+import com.streamrelay.torrent.ui.discover.PendingTransferDraft
 import com.streamrelay.torrent.ui.theme.CoverImage
 import com.streamrelay.torrent.ui.theme.RelayBadgePill
 import com.streamrelay.torrent.ui.theme.RelayColors
@@ -88,6 +99,7 @@ import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayProgressBar
 import com.streamrelay.torrent.ui.theme.RelayTextField
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.streamrelay.torrent.ui.theme.GlassBorder
 import com.streamrelay.torrent.ui.theme.glassBackground
@@ -546,6 +558,7 @@ internal fun TorrentTaskCard(
 internal fun AddTorrentDialog(
     initialSourceUri: String,
     initialIsTorrentFile: Boolean,
+    initialDraft: PendingTransferDraft? = null,
     channels: List<ChannelEntity>,
     defaultChatId: Long?,
     defaultThreshold: Int,
@@ -554,11 +567,34 @@ internal fun AddTorrentDialog(
     onRefreshChannels: () -> Unit,
     onCreateChannel: (String) -> Unit,
     onPickTorrentUri: suspend (Uri) -> String?,
+    onExtractTorrentName: suspend (String, Boolean) -> String? = { _, _ -> null },
+    onLookupBookCovers: suspend (String, String) -> CoverMatchResult = { _, _ -> CoverMatchResult(emptyList()) },
     onDismiss: () -> Unit,
-    onConfirm: (String, Boolean, Long, Int, Int, Boolean) -> Unit
+    onConfirm: (String, Boolean, Long, Int, Int, Boolean, PendingTransferDraft?) -> Unit
 ) {
+    val context = LocalContext.current
     var sourceUri by remember(initialSourceUri) { mutableStateOf(initialSourceUri) }
     var isTorrentFile by remember(initialIsTorrentFile) { mutableStateOf(initialIsTorrentFile) }
+    var parsedFileLabel by remember(initialSourceUri, initialIsTorrentFile) {
+        mutableStateOf<String?>(null)
+    }
+
+    var bookTitle by remember(initialDraft) { mutableStateOf(initialDraft?.title.orEmpty()) }
+    var bookAuthor by remember(initialDraft) { mutableStateOf(initialDraft?.author.orEmpty()) }
+    var bookCoverUrl by remember(initialDraft) { mutableStateOf(initialDraft?.coverUrl) }
+    var bookSummary by remember(initialDraft) { mutableStateOf(initialDraft?.summary) }
+    var bookGenre by remember(initialDraft) { mutableStateOf(initialDraft?.genre) }
+    var userEditedBook by remember(initialDraft) { mutableStateOf(initialDraft != null) }
+
+    var coverMatches by remember(initialDraft) { mutableStateOf<List<DiscoverBook>>(emptyList()) }
+    var coverSourceLabel by remember(initialDraft) { mutableStateOf<String?>(null) }
+    var isFetchingCover by remember(initialDraft) { mutableStateOf(false) }
+    var coverStatusText by remember(initialDraft) { mutableStateOf<String?>(null) }
+    var manualLookupNonce by remember { mutableIntStateOf(0) }
+    var lastAutoLookupSource by remember(initialDraft) {
+        mutableStateOf(if (initialDraft != null) initialSourceUri else "")
+    }
+
     var selectedChatId by remember(defaultChatId, channels) {
         mutableStateOf(defaultChatId ?: channels.firstOrNull()?.chatId)
     }
@@ -568,6 +604,101 @@ internal fun AddTorrentDialog(
     var deleteChunks by remember { mutableStateOf(defaultDeleteChunks) }
     val scope = rememberCoroutineScope()
 
+    fun applyBookMatch(match: DiscoverBook) {
+        bookTitle = match.title
+        if (match.author.isNotBlank()) bookAuthor = match.author
+        bookCoverUrl = match.coverUrl
+        bookSummary = match.summary
+        bookGenre = match.genre
+        userEditedBook = false
+    }
+
+    fun clearCoverSelection() {
+        bookCoverUrl = null
+        bookSummary = null
+        bookGenre = null
+        coverStatusText = "Cover removed"
+    }
+
+    // Automatically parse title/author & fetch cover when a magnet link (with dn=) or .torrent file is supplied.
+    LaunchedEffect(sourceUri, isTorrentFile) {
+        val trimmed = sourceUri.trim()
+        if (trimmed.isBlank()) {
+            parsedFileLabel = null
+            if (initialDraft == null) coverStatusText = null
+            return@LaunchedEffect
+        }
+        val looksLikeSource = if (isTorrentFile) {
+            true
+        } else {
+            trimmed.startsWith("magnet:?", ignoreCase = true)
+        }
+        if (!looksLikeSource || trimmed == lastAutoLookupSource) return@LaunchedEffect
+
+        delay(500L)
+        val rawName = onExtractTorrentName(trimmed, isTorrentFile)
+        if (isTorrentFile) {
+            parsedFileLabel = rawName
+        }
+        if (rawName.isNullOrBlank()) {
+            if (!isTorrentFile) {
+                coverStatusText = "No title in magnet — enter title to fetch cover or it will auto-fetch after metadata loads"
+            }
+            return@LaunchedEffect
+        }
+
+        lastAutoLookupSource = trimmed
+        val parsed = TorrentTitleParser.parseBookQuery(rawName)
+        if (!userEditedBook || bookTitle.isBlank()) {
+            bookTitle = parsed.title.ifBlank { rawName }
+            bookAuthor = parsed.author
+            bookCoverUrl = null
+            bookSummary = null
+            bookGenre = null
+        }
+
+        isFetchingCover = true
+        coverStatusText = "Fetching book cover…"
+        val result = runCatching {
+            onLookupBookCovers(parsed.title.ifBlank { rawName }, parsed.author)
+        }.getOrDefault(CoverMatchResult(emptyList()))
+        isFetchingCover = false
+        coverMatches = result.matches
+        coverSourceLabel = result.sourceLabel
+        val best = result.matches.firstOrNull()
+        if (best != null) {
+            applyBookMatch(best)
+            coverStatusText = result.sourceLabel?.let { "Matched via $it" } ?: "Cover matched"
+        } else {
+            coverStatusText = "No cover match — edit title & tap Fetch"
+        }
+    }
+
+    // Manual cover lookup when user edits title/author and taps Fetch Cover.
+    LaunchedEffect(manualLookupNonce) {
+        if (manualLookupNonce == 0) return@LaunchedEffect
+        val q = bookTitle.trim()
+        if (q.isBlank()) {
+            coverStatusText = "Enter a book title first"
+            return@LaunchedEffect
+        }
+        isFetchingCover = true
+        coverStatusText = "Searching covers…"
+        val result = runCatching {
+            onLookupBookCovers(q, bookAuthor.trim())
+        }.getOrDefault(CoverMatchResult(emptyList()))
+        isFetchingCover = false
+        coverMatches = result.matches
+        coverSourceLabel = result.sourceLabel
+        val best = result.matches.firstOrNull()
+        if (best != null) {
+            applyBookMatch(best)
+            coverStatusText = result.sourceLabel?.let { "Matched via $it" } ?: "Cover matched"
+        } else {
+            coverStatusText = "No cover found for \"$q\""
+        }
+    }
+
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -576,6 +707,8 @@ internal fun AddTorrentDialog(
                 val path = onPickTorrentUri(uri)
                 if (path != null) {
                     isTorrentFile = true
+                    userEditedBook = false
+                    lastAutoLookupSource = ""
                     sourceUri = path
                 }
             }
@@ -592,7 +725,7 @@ internal fun AddTorrentDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "Add Torrent Stream",
+                text = "Add Book Torrent",
                 style = MaterialTheme.typography.headlineSmall,
                 color = RelayColors.TextPrimary
             )
@@ -610,13 +743,6 @@ internal fun AddTorrentDialog(
                 )
             }
 
-            RelayTextField(
-                value = sourceUri,
-                onValueChange = { sourceUri = it },
-                placeholder = if (isTorrentFile) "Torrent file path" else "magnet:?xt=urn:btih:…",
-                modifier = Modifier.fillMaxWidth()
-            )
-
             if (isTorrentFile) {
                 FilledTonalButton(
                     onClick = { filePicker.launch(arrayOf("application/x-bittorrent", "*/*")) },
@@ -629,7 +755,226 @@ internal fun AddTorrentDialog(
                 ) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Pick .torrent file")
+                    Text(
+                        text = if (sourceUri.isNotBlank()) "Change .torrent file" else "Pick .torrent file",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (sourceUri.isNotBlank()) {
+                    Text(
+                        text = parsedFileLabel ?: sourceUri.substringAfterLast('/'),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+            } else {
+                RelayTextField(
+                    value = sourceUri,
+                    onValueChange = { sourceUri = it },
+                    placeholder = "magnet:?xt=urn:btih:…",
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val clip = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                                if (!clip.isNullOrBlank()) {
+                                    isTorrentFile = false
+                                    userEditedBook = false
+                                    lastAutoLookupSource = ""
+                                    sourceUri = clip
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.Filled.ContentPaste,
+                                contentDescription = "Paste magnet link",
+                                tint = RelayColors.Amber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Book Cover & Metadata Card
+            Surface(
+                color = RelayColors.SurfaceCard,
+                border = GlassBorder,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Book Cover & Details", style = MaterialTheme.typography.titleSmall)
+                        if (!bookCoverUrl.isNullOrBlank()) {
+                            TextButton(
+                                onClick = { clearCoverSelection() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("Clear", color = RelayColors.TextTertiary, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 64.dp, height = 92.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(RelayColors.SurfaceHigh),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CoverImage(
+                                url = bookCoverUrl,
+                                contentDescription = bookTitle.ifBlank { "Book cover" },
+                                cornerRadius = 10.dp,
+                                iconSize = 24.dp,
+                                showBorder = false,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isFetchingCover) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(RelayColors.Obsidian.copy(alpha = 0.55f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = RelayColors.Amber,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RelayTextField(
+                                value = bookTitle,
+                                onValueChange = {
+                                    bookTitle = it
+                                    userEditedBook = true
+                                },
+                                placeholder = "Book title (auto-detected)",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RelayTextField(
+                                    value = bookAuthor,
+                                    onValueChange = {
+                                        bookAuthor = it
+                                        userEditedBook = true
+                                    },
+                                    placeholder = "Author (optional)",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalIconButton(
+                                    enabled = bookTitle.isNotBlank() && !isFetchingCover,
+                                    onClick = { manualLookupNonce++ },
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = RelayColors.AmberSoft,
+                                        contentColor = RelayColors.AmberBright
+                                    ),
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Search,
+                                        contentDescription = "Fetch book cover",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    coverStatusText?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (status.startsWith("Matched")) RelayColors.Emerald else RelayColors.TextTertiary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (coverMatches.size > 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Other matches${coverSourceLabel?.let { " · $it" } ?: ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.TextSecondary
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                coverMatches.forEach { candidate ->
+                                    val isSelected = candidate.coverUrl != null && candidate.coverUrl == bookCoverUrl
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 48.dp, height = 68.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isSelected) RelayColors.AmberSoft else RelayColors.SurfaceHigh)
+                                            .clickable {
+                                                applyBookMatch(candidate)
+                                                coverStatusText = coverSourceLabel?.let { "Matched via $it" } ?: "Cover selected"
+                                            }
+                                            .padding(if (isSelected) 2.dp else 0.dp)
+                                    ) {
+                                        CoverImage(
+                                            url = candidate.coverUrl,
+                                            contentDescription = candidate.title,
+                                            cornerRadius = 6.dp,
+                                            iconSize = 16.dp,
+                                            showBorder = false,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        if (isSelected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(3.dp)
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(RelayColors.Amber),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = "Selected cover",
+                                                    tint = RelayColors.OnAmber,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -787,13 +1132,31 @@ internal fun AddTorrentDialog(
                 ),
                 onClick = {
                     val chatId = selectedChatId ?: return@Button
+                    val cleanUri = sourceUri.trim()
+                    val draftToSave = if (
+                        bookTitle.isNotBlank() ||
+                        bookAuthor.isNotBlank() ||
+                        !bookCoverUrl.isNullOrBlank()
+                    ) {
+                        PendingTransferDraft(
+                            magnetUri = cleanUri,
+                            title = bookTitle.trim(),
+                            author = bookAuthor.trim(),
+                            coverUrl = bookCoverUrl?.takeIf { it.isNotBlank() },
+                            summary = bookSummary?.takeIf { it.isNotBlank() },
+                            genre = bookGenre?.takeIf { it.isNotBlank() }
+                        )
+                    } else {
+                        initialDraft
+                    }
                     onConfirm(
-                        sourceUri.trim(),
+                        cleanUri,
                         isTorrentFile,
                         chatId,
                         threshold.roundToInt(),
                         chunkMb.roundToInt(),
-                        deleteChunks
+                        deleteChunks,
+                        draftToSave
                     )
                 },
                 modifier = Modifier

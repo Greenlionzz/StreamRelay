@@ -1,6 +1,7 @@
 package com.streamrelay.torrent.di
 
 import androidx.room.Room
+import com.streamrelay.torrent.core.discover.BookCoverLookup
 import com.streamrelay.torrent.core.discover.DiscoverRepository
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.player.ChannelLibrarySync
@@ -71,6 +72,10 @@ val appModule = module {
         )
     }
     single { DiscoverRepository() }
+    single {
+        val discover = get<DiscoverRepository>()
+        BookCoverLookup(itunesSearch = { q, country -> discover.searchAudiobooks(q, country = country) })
+    }
     single { AudiobookBaySource() }
     single { ExttoSource() }
     single { SourceSearchManager(abbSource = get(), exttoSource = get(), appPreferences = get()) }

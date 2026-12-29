@@ -245,6 +245,7 @@ fun StreamRelayAppNav(
         AddTorrentDialog(
             initialSourceUri = draft?.magnetUri ?: mainState.pendingSourceUri.orEmpty(),
             initialIsTorrentFile = if (draft != null) false else mainState.pendingIsTorrentFile,
+            initialDraft = draft,
             channels = mainState.channels,
             defaultChatId = mainState.prefs.defaultChatId,
             defaultThreshold = mainState.prefs.defaultThresholdPercent,
@@ -253,13 +254,14 @@ fun StreamRelayAppNav(
             onRefreshChannels = mainViewModel::refreshChannels,
             onCreateChannel = mainViewModel::createPrivateChannel,
             onPickTorrentUri = mainViewModel::copyTorrentToCache,
+            onExtractTorrentName = mainViewModel::extractTorrentName,
+            onLookupBookCovers = mainViewModel::lookupBookCovers,
             onDismiss = {
                 showAddDialog = false
                 pendingDraft = null
                 mainViewModel.consumePendingSource()
             },
-            onConfirm = { uri, isFile, chatId, threshold, chunkMb, deleteChunks ->
-                val linked = pendingDraft
+            onConfirm = { uri, isFile, chatId, threshold, chunkMb, deleteChunks, resolvedDraft ->
                 showAddDialog = false
                 pendingDraft = null
                 mainViewModel.consumePendingSource()
@@ -270,7 +272,7 @@ fun StreamRelayAppNav(
                     thresholdPercent = threshold,
                     chunkSizeMb = chunkMb,
                     deleteChunksAfterUpload = deleteChunks,
-                    linkedBook = linked
+                    linkedBook = resolvedDraft
                 )
                 isPlayerExpanded = false
                 currentTab = AppTab.TRANSFERS
@@ -588,6 +590,11 @@ fun StreamRelayAppNav(
                             searchQuery = discoverState.query,
                             isSyncing = libraryState.isSyncing,
                             showCrashUi = showCrashUi,
+                            showAddButton = currentTab != AppTab.TRANSFERS,
+                            onAddClick = {
+                                pendingDraft = null
+                                showAddDialog = true
+                            },
                             onSearchQueryChange = { discoverViewModel.updateQuery(it) },
                             onSearchSubmit = {
                                 currentTab = AppTab.DISCOVER
@@ -822,6 +829,8 @@ private fun VyseTopBar(
     searchQuery: String,
     isSyncing: Boolean,
     showCrashUi: Boolean,
+    showAddButton: Boolean,
+    onAddClick: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
     onSyncClick: () -> Unit,
@@ -935,6 +944,23 @@ private fun VyseTopBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (showAddButton) {
+                IconButton(
+                    onClick = onAddClick,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(RelayColors.AmberSoft)
+                        .border(GlassBorder, CircleShape)
+                ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = "Add book by magnet or .torrent",
+                        tint = RelayColors.AmberBright,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             if (isSyncing) {
                 Box(
                     contentAlignment = Alignment.Center,

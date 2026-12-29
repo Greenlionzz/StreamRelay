@@ -241,6 +241,27 @@ class ChannelLibrarySyncTest {
             }
         }
 
+        override suspend fun enrichMetadataIfMissing(
+            id: String,
+            title: String,
+            author: String,
+            coverUrl: String?,
+            summary: String?,
+            genre: String?
+        ) {
+            map.value[id]?.let { existing ->
+                upsert(
+                    existing.copy(
+                        title = title.ifBlank { existing.title },
+                        author = existing.author.ifBlank { author },
+                        coverUrl = existing.coverUrl?.takeIf { it.isNotBlank() } ?: coverUrl,
+                        summary = existing.summary?.takeIf { it.isNotBlank() } ?: summary,
+                        genre = existing.genre?.takeIf { it.isNotBlank() } ?: genre
+                    )
+                )
+            }
+        }
+
         override suspend fun deleteById(id: String) {
             map.value = map.value - id
         }

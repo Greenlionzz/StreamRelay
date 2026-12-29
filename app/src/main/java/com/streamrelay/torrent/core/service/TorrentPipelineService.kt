@@ -16,11 +16,15 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.streamrelay.torrent.core.discover.BookCoverLookup
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.player.ChannelLibrarySync
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
+import com.streamrelay.torrent.data.local.AppPreferences
+import com.streamrelay.torrent.data.local.AudiobookDao
+import com.streamrelay.torrent.data.local.AudiobookEntity
 import com.streamrelay.torrent.data.local.TorrentTaskDao
 import com.streamrelay.torrent.ui.ByteFormat
 import com.streamrelay.torrent.ui.MainActivity
@@ -31,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
@@ -45,6 +50,9 @@ class TorrentPipelineService : LifecycleService() {
     private val coordinator: TorrentUploadCoordinator by inject()
     private val torrentTaskDao: TorrentTaskDao by inject()
     private val channelLibrarySync: ChannelLibrarySync by inject()
+    private val audiobookDao: AudiobookDao by inject()
+    private val appPreferences: AppPreferences by inject()
+    private val bookCoverLookup: BookCoverLookup by inject()
 
     // Dedicated scope so stopSelf() / onDestroy() never cancels an in-flight pause() or cancel().
     private val controlScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -150,6 +158,22 @@ class TorrentPipelineService : LifecycleService() {
         )
         startNotificationUpdater()
 
+        val enrichJob = controlScope.launch {
+            runCatching {
+                val resolvedName = coordinator.progress.first { map ->
+                    val entry = map[taskId] ?: return@first false
+                    entry.status.isTerminal || (
+                        entry.status != TorrentPipelineStatus.FETCHING_METADATA &&
+                            entry.name.isNotBlank() &&
+                            !PLACEHOLDER_TORRENT_NAMES.contains(entry.name)
+                        )
+                }[taskId]?.name
+                if (!resolvedName.isNullOrBlank() && !PLACEHOLDER_TORRENT_NAMES.contains(resolvedName)) {
+                    enrichBookCoverIfMissing(taskId, resolvedName)
+                }
+            }.onFailure { CrashLogger.error(TAG, "Background cover lookup failed for $taskId", it) }
+        }
+
         val job = lifecycleScope.launch(Dispatchers.IO) {
             var finalStatus = TorrentPipelineStatus.CANCELLED
             var finalName = "StreamRelay"
@@ -158,14 +182,19 @@ class TorrentPipelineService : LifecycleService() {
                 finalName = coordinator.progress.value[taskId]?.name?.ifBlank { "StreamRelay" }
                     ?: "StreamRelay"
             } finally {
+                enrichJob.cancel()
                 activeJobs.remove(taskId)
                 if (finalStatus == TorrentPipelineStatus.COMPLETED) {
                     postFinishedNotification(taskId, finalName, "Upload completed")
                     val chatId = runCatching { torrentTaskDao.byId(taskId)?.targetChatId }.getOrNull()
                     if (chatId != null) {
                         controlScope.launch {
-                            runCatching { channelLibrarySync.syncChannel(chatId, maxMessages = 100) }
-                                .onFailure { CrashLogger.error(TAG, "Auto-sync after upload failed", it) }
+                            runCatching {
+                                channelLibrarySync.syncChannel(chatId, maxMessages = 100)
+                                if (finalName.isNotBlank() && !PLACEHOLDER_TORRENT_NAMES.contains(finalName)) {
+                                    enrichBookCoverIfMissing(taskId, finalName)
+                                }
+                            }.onFailure { CrashLogger.error(TAG, "Auto-sync after upload failed", it) }
                         }
                     }
                 } else if (finalStatus == TorrentPipelineStatus.FAILED) {
@@ -176,6 +205,46 @@ class TorrentPipelineService : LifecycleService() {
             }
         }
         activeJobs[taskId] = job
+    }
+
+    private suspend fun enrichBookCoverIfMissing(taskId: String, torrentName: String) {
+        val existing = audiobookDao.byId("task:$taskId") ?: audiobookDao.byTaskId(taskId)
+        if (!existing?.coverUrl.isNullOrBlank()) return
+
+        val country = runCatching { appPreferences.prefs.first().discoverCountry }.getOrDefault("us")
+        val match = bookCoverLookup.lookup(rawQuery = torrentName, country = country)
+            .matches.firstOrNull() ?: return
+        val coverUrl = match.coverUrl?.takeIf { it.isNotBlank() } ?: return
+
+        val task = torrentTaskDao.byId(taskId)
+        if (existing != null) {
+            val shouldUpdateTitle = existing.title.isBlank() ||
+                PLACEHOLDER_TORRENT_NAMES.contains(existing.title)
+            audiobookDao.enrichMetadataIfMissing(
+                id = existing.id,
+                title = if (shouldUpdateTitle) match.title else "",
+                author = match.author,
+                coverUrl = coverUrl,
+                summary = match.summary,
+                genre = match.genre
+            )
+        } else if (task != null) {
+            audiobookDao.insertIfAbsent(
+                AudiobookEntity(
+                    id = "task:$taskId",
+                    title = match.title.ifBlank { torrentName },
+                    author = match.author,
+                    coverUrl = coverUrl,
+                    summary = match.summary,
+                    genre = match.genre,
+                    shelf = AudiobookEntity.SHELF_WANT_TO_READ,
+                    sourceChatId = task.targetChatId,
+                    taskId = taskId,
+                    infoHash = task.infoHash,
+                    addedAt = System.currentTimeMillis()
+                )
+            )
+        }
     }
 
     private fun acquireLocks() {
@@ -372,6 +441,12 @@ class TorrentPipelineService : LifecycleService() {
         private const val REQ_OPEN_APP = 7000
         private const val REQ_PAUSE_RESUME = 8000
         private const val REQ_CANCEL = 16000
+        private val PLACEHOLDER_TORRENT_NAMES = setOf(
+            "StreamRelay",
+            "Torrent",
+            "Magnet Torrent",
+            "Unknown"
+        )
 
         fun start(context: Context, taskId: String) {
             ContextCompat.startForegroundService(
