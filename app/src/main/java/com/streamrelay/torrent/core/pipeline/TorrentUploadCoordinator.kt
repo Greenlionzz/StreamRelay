@@ -297,7 +297,10 @@ class TorrentUploadCoordinator(
                         )
                         if (sharedNextBytes == 0L || nextUploadedContiguous >= sharedNextBytes) {
                             releasedFileIndices += file.index
-                            torrentEngine.releaseFile(task.id, file.index, deleteFile = true)
+                            // Only lower file priority while libtorrent is active; deleting files out from
+                            // under a running handle triggers peer-read / disk-thread EOF ("End of file").
+                            // Full saveDir & chunkDir cleanup still runs immediately once all chunks upload.
+                            torrentEngine.releaseFile(task.id, file.index, deleteFile = false)
                         }
                     }
                 }

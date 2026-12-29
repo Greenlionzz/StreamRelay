@@ -136,23 +136,25 @@ class MainViewModel(
 
     private suspend fun pruneOrphanedCacheDirs() {
         runCatching {
-            val activeTasks = torrentTaskDao.activeTasks()
-            val activeIds = activeTasks.map { it.id }.toSet()
-            val activeTorrentPaths = activeTasks
+            val keptTasks = torrentTaskDao.observeAll().first().filter {
+                it.status != "COMPLETED" && it.status != "CANCELLED"
+            }
+            val keptIds = keptTasks.map { it.id }.toSet()
+            val keptTorrentPaths = keptTasks
                 .filter { it.isTorrentFile }
                 .map { it.sourceUri }
                 .toSet()
 
             val torrentsDir = File(app.cacheDir, "torrents")
             torrentsDir.listFiles()?.forEach { child ->
-                if (child.isDirectory && child.name !in activeIds) {
+                if (child.isDirectory && child.name !in keptIds) {
                     child.deleteRecursively()
                 }
             }
 
             val importedDir = File(app.cacheDir, "imported_torrents")
             importedDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.absolutePath !in activeTorrentPaths) {
+                if (file.isFile && file.absolutePath !in keptTorrentPaths) {
                     file.delete()
                 }
             }

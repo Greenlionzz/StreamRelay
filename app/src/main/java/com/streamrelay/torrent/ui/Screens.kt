@@ -414,6 +414,18 @@ internal fun TorrentTaskCard(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (status.isTerminal) {
+                        if (status == TorrentPipelineStatus.FAILED) {
+                            FilledTonalIconButton(
+                                onClick = onResume,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = RelayColors.Amber,
+                                    contentColor = RelayColors.OnAmber
+                                ),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = "Retry", modifier = Modifier.size(20.dp))
+                            }
+                        }
                         FilledTonalIconButton(
                             onClick = onDelete,
                             colors = IconButtonDefaults.filledTonalIconButtonColors(

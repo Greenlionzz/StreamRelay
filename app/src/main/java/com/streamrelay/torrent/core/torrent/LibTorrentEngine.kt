@@ -88,9 +88,12 @@ class LibTorrentEngine(
         val saveDir: File,
         @Volatile var selectedFileIndices: Set<Int>,
         @Volatile var focusedFileIndices: Set<Int> = emptySet(),
+        val releasedFilePaths: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         @Volatile var metadata: CachedMetadata? = null,
         @Volatile var lastSnapshotMs: Long = 0L,
         @Volatile var lastPrioritizedPiece: Int = -1,
+        @Volatile var lastDownloadedBytes: Long = 0L,
+        @Volatile var eofRetryCount: Int = 0,
         @Volatile var userPaused: Boolean = false
     )
 
@@ -145,6 +148,7 @@ class LibTorrentEngine(
 
                 if (existing != null && existing.isValid) {
                     CrashLogger.info(TAG, "Reusing .torrent handle task=${request.taskId} hash=$infoHashHex")
+                    runCatching { existing.swig().clear_error() }
                     existing.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                     existing.resume()
                     applyStrictSequentialPriorities(request.taskId, existing, force = true)
@@ -186,6 +190,7 @@ class LibTorrentEngine(
 
                 if (existing != null && existing.isValid) {
                     CrashLogger.info(TAG, "Reusing existing magnet handle task=${request.taskId} hash=$hashHex")
+                    runCatching { existing.swig().clear_error() }
                     existing.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                     existing.resume()
                     publishSnapshot(request.taskId, existing, force = true)
@@ -250,7 +255,10 @@ class LibTorrentEngine(
     }
 
     override suspend fun resume(taskId: String) = withContext(Dispatchers.IO) {
-        handles[taskId]?.userPaused = false
+        handles[taskId]?.let {
+            it.userPaused = false
+            it.eofRetryCount = 0
+        }
         states[taskId]?.let { flow ->
             flow.value = flow.value.copy(isPaused = false, errorMessage = null)
         }
@@ -258,6 +266,7 @@ class LibTorrentEngine(
             val handle = getValidHandle(taskId) ?: return@withContext
             val mgr = session?.takeIf { it.isRunning }
             if (mgr != null) ensurePollerRunning(mgr)
+            runCatching { handle.swig().clear_error() }
             handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
             handle.resume()
             applyStrictSequentialPriorities(taskId, handle, force = true)
@@ -329,9 +338,12 @@ class LibTorrentEngine(
                     handle.filePriority(fileIndex, Priority.IGNORE)
                 }.onFailure { CrashLogger.error(TAG, "filePriority IGNORE failed for $taskId/$fileIndex", it) }
             }
-            if (deleteFile) {
-                val relPath = task.metadata?.staticFiles?.firstOrNull { it.index == fileIndex }?.path
-                    ?: return@withContext
+            val relPath = task.metadata?.staticFiles?.firstOrNull { it.index == fileIndex }?.path
+            if (relPath != null) {
+                task.releasedFilePaths += relPath
+                task.releasedFilePaths += File(task.saveDir, relPath).absolutePath
+            }
+            if (deleteFile && relPath != null) {
                 val target = File(task.saveDir, relPath)
                 if (target.exists() && target.isFile) {
                     val freedBytes = target.length()
@@ -583,14 +595,61 @@ class LibTorrentEngine(
                         }
                     }
 
-                    is TorrentErrorAlert -> handleByInfoHash(alert.handle()) { taskId, _ ->
-                        val msg = alert.error()?.message ?: "Torrent error"
-                        CrashLogger.error(TAG, "TorrentErrorAlert task=$taskId: $msg")
-                        states[taskId]?.let { flow ->
-                            flow.value = flow.value.copy(
-                                errorMessage = msg,
-                                downloadSpeedBytesPerSec = 0L
-                            )
+                    is TorrentErrorAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
+                        val task = handles[taskId]
+                        val err = alert.error()
+                        val msg = err?.message ?: "Torrent error"
+                        val code = err?.value ?: 0
+                        val filename = runCatching { alert.filename() }.getOrNull().orEmpty()
+                        val isFinished = runCatching { handle.status().isFinished }.getOrDefault(false)
+                        val action = classifyTorrentError(
+                            errorMessage = msg,
+                            filename = filename,
+                            releasedFilePaths = task?.releasedFilePaths.orEmpty(),
+                            isFinished = isFinished,
+                            eofRetryCount = task?.eofRetryCount ?: 0
+                        )
+                        when (action) {
+                            TorrentErrorAction.IGNORE_RELEASED -> {
+                                CrashLogger.info(
+                                    TAG,
+                                    "Ignoring TorrentErrorAlert for finished/released file task=$taskId code=$code msg=$msg file=$filename"
+                                )
+                                runCatching {
+                                    handle.swig().clear_error()
+                                    if (task?.userPaused != true && !isFinished) {
+                                        handle.resume()
+                                    }
+                                }
+                            }
+
+                            TorrentErrorAction.RECOVER_TRANSIENT_EOF -> {
+                                val attempt = (task?.eofRetryCount ?: 0) + 1
+                                task?.eofRetryCount = attempt
+                                CrashLogger.info(
+                                    TAG,
+                                    "Auto-recovering transient EOF ($attempt/$MAX_EOF_RETRIES) task=$taskId code=$code msg=$msg file=$filename"
+                                )
+                                runCatching {
+                                    handle.swig().clear_error()
+                                    if (task?.userPaused != true) {
+                                        handle.resume()
+                                    }
+                                }
+                            }
+
+                            TorrentErrorAction.FATAL -> {
+                                CrashLogger.error(
+                                    TAG,
+                                    "TorrentErrorAlert task=$taskId code=$code msg=$msg file=$filename"
+                                )
+                                states[taskId]?.let { flow ->
+                                    flow.value = flow.value.copy(
+                                        errorMessage = msg,
+                                        downloadSpeedBytesPerSec = 0L
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -702,6 +761,11 @@ class LibTorrentEngine(
         val totalSelectedDownloaded = selectedFiles.sumOf { it.downloadedBytes }
         val totalSelectedContiguous = selectedFiles.sumOf { it.contiguousBytes }
 
+        if (totalSelectedDownloaded > task.lastDownloadedBytes) {
+            task.lastDownloadedBytes = totalSelectedDownloaded
+            task.eofRetryCount = 0
+        }
+
         stateFlow.value = stateFlow.value.copy(
             infoHash = task.infoHash,
             name = meta.name,
@@ -716,8 +780,7 @@ class LibTorrentEngine(
             peers = status.numPeers(),
             // Never report TorrentFinishedAlert's seeding auto-pause or async resume lag as paused.
             isPaused = task.userPaused,
-            isFinished = status.isFinished || (totalSelectedSize > 0L && totalSelectedDownloaded >= totalSelectedSize),
-            errorMessage = null
+            isFinished = status.isFinished || (totalSelectedSize > 0L && totalSelectedDownloaded >= totalSelectedSize)
         )
     }
 
@@ -832,7 +895,13 @@ class LibTorrentEngine(
         out.joinToString("") { "%02x".format(it) }
     }.getOrNull()
 
-    private companion object {
+    internal enum class TorrentErrorAction {
+        IGNORE_RELEASED,
+        RECOVER_TRANSIENT_EOF,
+        FATAL
+    }
+
+    internal companion object {
         const val TAG = "LibTorrentEngine"
         const val POLL_INTERVAL_MS = 1_000L
         const val MIN_SNAPSHOT_INTERVAL_MS = 250L
@@ -840,8 +909,34 @@ class LibTorrentEngine(
         const val RESUME_SAVE_INTERVAL_TICKS = 20
         const val DEADLINE_STEP_MS = 250
         const val SEQUENTIAL_WINDOW_PIECES = 16
+        const val MAX_EOF_RETRIES = 3
         const val TORRENT_UPLOAD_CAP_BYTES_PER_SEC = 64 * 1024
         const val DHT_BOOTSTRAP_NODES =
             "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.libtorrent.org:25401"
+
+        internal fun classifyTorrentError(
+            errorMessage: String,
+            filename: String,
+            releasedFilePaths: Set<String>,
+            isFinished: Boolean,
+            eofRetryCount: Int,
+            maxEofRetries: Int = MAX_EOF_RETRIES
+        ): TorrentErrorAction {
+            if (isFinished) return TorrentErrorAction.IGNORE_RELEASED
+            if (filename.isNotBlank() && releasedFilePaths.any { released ->
+                    filename == released || filename.endsWith("/$released")
+                }
+            ) {
+                return TorrentErrorAction.IGNORE_RELEASED
+            }
+            val normalized = errorMessage.trim().lowercase()
+            val isEof = normalized == "end of file" ||
+                normalized == "eof" ||
+                normalized.contains("end of file")
+            if (isEof && eofRetryCount < maxEofRetries) {
+                return TorrentErrorAction.RECOVER_TRANSIENT_EOF
+            }
+            return TorrentErrorAction.FATAL
+        }
     }
 }

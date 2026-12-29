@@ -260,7 +260,7 @@ class StreamRelayCoreTest {
                     updatedAt = 1L
                 )
             )
-            val released = mutableListOf<Int>()
+            val released = mutableListOf<Pair<Int, Boolean>>()
             val focusedWindows = mutableListOf<Set<Int>>()
             val state = MutableStateFlow(
                 TorrentState(
@@ -290,7 +290,7 @@ class StreamRelayCoreTest {
                     focusedWindows += activeFileIndices
                 }
                 override suspend fun releaseFile(taskId: String, fileIndex: Int, deleteFile: Boolean) {
-                    released += fileIndex
+                    released += fileIndex to deleteFile
                 }
                 override fun observeState(taskId: String): Flow<TorrentState> = state.asStateFlow()
                 override suspend fun resolveFilePath(taskId: String, fileIndex: Int): String =
@@ -353,11 +353,65 @@ class StreamRelayCoreTest {
             assertEquals(2, maxActive.get())
             assertEquals(300L, dao.byId("p1")!!.uploadedBytes)
             assertEquals("0:0,0:1,0:2,1:0,1:1,1:2", dao.byId("p1")!!.uploadedChunkIndices)
-            assertTrue("Expected ep1 (index 0) to be released safely", 0 in released)
+            assertTrue("Expected ep1 (index 0) to be deprioritized without mid-download deletion", (0 to false) in released)
             assertTrue("Expected rolling focus window", focusedWindows.isNotEmpty())
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `classifyTorrentError ignores released files and auto-recovers transient EOF`() {
+        assertEquals(
+            LibTorrentEngine.TorrentErrorAction.IGNORE_RELEASED,
+            LibTorrentEngine.classifyTorrentError(
+                errorMessage = "End of file",
+                filename = "/cache/torrents/t1/Book/01.mp3",
+                releasedFilePaths = setOf("Book/01.mp3"),
+                isFinished = false,
+                eofRetryCount = 0
+            )
+        )
+        assertEquals(
+            LibTorrentEngine.TorrentErrorAction.IGNORE_RELEASED,
+            LibTorrentEngine.classifyTorrentError(
+                errorMessage = "End of file",
+                filename = "Book/02.mp3",
+                releasedFilePaths = emptySet(),
+                isFinished = true,
+                eofRetryCount = 0
+            )
+        )
+        assertEquals(
+            LibTorrentEngine.TorrentErrorAction.RECOVER_TRANSIENT_EOF,
+            LibTorrentEngine.classifyTorrentError(
+                errorMessage = "End of file",
+                filename = "Book/02.mp3",
+                releasedFilePaths = emptySet(),
+                isFinished = false,
+                eofRetryCount = 0
+            )
+        )
+        assertEquals(
+            LibTorrentEngine.TorrentErrorAction.FATAL,
+            LibTorrentEngine.classifyTorrentError(
+                errorMessage = "End of file",
+                filename = "Book/02.mp3",
+                releasedFilePaths = emptySet(),
+                isFinished = false,
+                eofRetryCount = LibTorrentEngine.MAX_EOF_RETRIES
+            )
+        )
+        assertEquals(
+            LibTorrentEngine.TorrentErrorAction.FATAL,
+            LibTorrentEngine.classifyTorrentError(
+                errorMessage = "No space left on device",
+                filename = "Book/02.mp3",
+                releasedFilePaths = emptySet(),
+                isFinished = false,
+                eofRetryCount = 0
+            )
+        )
     }
 
     private class FakeTaskDao(initial: TorrentTaskEntity) : TorrentTaskDao {
