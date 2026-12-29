@@ -93,6 +93,8 @@ class LibTorrentEngine(
         @Volatile var lastSnapshotMs: Long = 0L,
         @Volatile var lastPrioritizedPiece: Int = -1,
         @Volatile var lastDownloadedBytes: Long = 0L,
+        @Volatile var lastProgressAtMs: Long = System.currentTimeMillis(),
+        @Volatile var lastReannounceAtMs: Long = 0L,
         @Volatile var eofRetryCount: Int = 0,
         @Volatile var userPaused: Boolean = false
     )
@@ -402,14 +404,26 @@ class LibTorrentEngine(
             setBoolean(settings_pack.bool_types.announce_to_all_trackers.swigValue(), true)
             setBoolean(settings_pack.bool_types.announce_to_all_tiers.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_outgoing_utp.swigValue(), true)
+            setBoolean(settings_pack.bool_types.enable_incoming_utp.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_outgoing_tcp.swigValue(), true)
+            setBoolean(settings_pack.bool_types.enable_incoming_tcp.swigValue(), true)
             setBoolean(settings_pack.bool_types.prioritize_partial_pieces.swigValue(), true)
             setBoolean(settings_pack.bool_types.no_recheck_incomplete_resume.swigValue(), true)
             setBoolean(settings_pack.bool_types.rate_limit_ip_overhead.swigValue(), false)
+
+            // Resilient peer timeouts & zero turnover so slow/high-latency seeders stay connected
+            // even while concurrent Telegram TCP uploads spike mobile uplink RTT.
             setInteger(settings_pack.int_types.connection_speed.swigValue(), 50)
-            setInteger(settings_pack.int_types.peer_connect_timeout.swigValue(), 8)
-            setInteger(settings_pack.int_types.min_reconnect_time.swigValue(), 10)
-            setInteger(settings_pack.int_types.max_failcount.swigValue(), 3)
+            setInteger(settings_pack.int_types.peer_connect_timeout.swigValue(), 15)
+            setInteger(settings_pack.int_types.handshake_timeout.swigValue(), 15)
+            setInteger(settings_pack.int_types.peer_timeout.swigValue(), 180)
+            setInteger(settings_pack.int_types.inactivity_timeout.swigValue(), 600)
+            setInteger(settings_pack.int_types.request_timeout.swigValue(), 60)
+            setInteger(settings_pack.int_types.utp_connect_timeout.swigValue(), 10_000)
+            setInteger(settings_pack.int_types.utp_min_timeout.swigValue(), 1_000)
+            setInteger(settings_pack.int_types.min_reconnect_time.swigValue(), 15)
+            setInteger(settings_pack.int_types.max_failcount.swigValue(), 10)
+            setInteger(settings_pack.int_types.peer_turnover.swigValue(), 0)
             setInteger(settings_pack.int_types.connections_limit.swigValue(), 160)
             setInteger(settings_pack.int_types.max_peerlist_size.swigValue(), 2000)
 
@@ -418,7 +432,7 @@ class LibTorrentEngine(
             setInteger(settings_pack.int_types.active_downloads.swigValue(), 3)
             setInteger(settings_pack.int_types.active_seeds.swigValue(), 0)
             setInteger(settings_pack.int_types.upload_rate_limit.swigValue(), TORRENT_UPLOAD_CAP_BYTES_PER_SEC)
-            setInteger(settings_pack.int_types.dht_upload_rate_limit.swigValue(), 8 * 1024)
+            setInteger(settings_pack.int_types.dht_upload_rate_limit.swigValue(), 24 * 1024)
             setInteger(settings_pack.int_types.max_queued_disk_bytes.swigValue(), 4 * 1024 * 1024)
             setInteger(settings_pack.int_types.alert_queue_size.swigValue(), 1000)
 
@@ -460,11 +474,35 @@ class LibTorrentEngine(
                 if (handles.isEmpty()) {
                     break
                 }
+                val now = System.currentTimeMillis()
                 for ((taskId, task) in handles) {
                     try {
                         val handle = findHandle(mgr, task.infoHash) ?: continue
                         if (handle.isValid) {
                             publishSnapshot(taskId, handle, force = true)
+                            val snap = states[taskId]?.value
+                            if (snap != null && shouldReannounceStalled(
+                                    userPaused = task.userPaused,
+                                    isFinished = snap.isFinished,
+                                    peers = snap.peers,
+                                    downloadSpeedBytesPerSec = snap.downloadSpeedBytesPerSec,
+                                    nowMs = now,
+                                    lastProgressAtMs = task.lastProgressAtMs,
+                                    lastReannounceAtMs = task.lastReannounceAtMs
+                                )
+                            ) {
+                                task.lastReannounceAtMs = now
+                                CrashLogger.info(
+                                    TAG,
+                                    "Stall watchdog re-announcing task=$taskId peers=${snap.peers} speed=${snap.downloadSpeedBytesPerSec}"
+                                )
+                                runCatching {
+                                    handle.swig().clear_error()
+                                    handle.resume()
+                                    handle.forceReannounce()
+                                    handle.forceDHTAnnounce()
+                                }
+                            }
                             if (tick > 0 && tick % RESUME_SAVE_INTERVAL_TICKS == 0 && handle.needSaveResumeData()) {
                                 handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT)
                             }
@@ -761,9 +799,13 @@ class LibTorrentEngine(
         val totalSelectedDownloaded = selectedFiles.sumOf { it.downloadedBytes }
         val totalSelectedContiguous = selectedFiles.sumOf { it.contiguousBytes }
 
+        val dlRate = status.downloadPayloadRate().toLong()
         if (totalSelectedDownloaded > task.lastDownloadedBytes) {
             task.lastDownloadedBytes = totalSelectedDownloaded
+            task.lastProgressAtMs = now
             task.eofRetryCount = 0
+        } else if (dlRate > 0L) {
+            task.lastProgressAtMs = now
         }
 
         stateFlow.value = stateFlow.value.copy(
@@ -776,7 +818,7 @@ class LibTorrentEngine(
             downloadedBytes = totalSelectedDownloaded,
             contiguousBytes = totalSelectedContiguous,
             pieceLength = meta.pieceLength,
-            downloadSpeedBytesPerSec = status.downloadPayloadRate().toLong(),
+            downloadSpeedBytesPerSec = dlRate,
             peers = status.numPeers(),
             // Never report TorrentFinishedAlert's seeding auto-pause or async resume lag as paused.
             isPaused = task.userPaused,
@@ -826,7 +868,9 @@ class LibTorrentEngine(
         if (!force && firstMissing == task.lastPrioritizedPiece) return
         task.lastPrioritizedPiece = firstMissing
 
-        var deadlineMs = 0
+        // Use TOP_PRIORITY + SEQUENTIAL_DOWNLOAD WITHOUT aggressive 0ms piece deadlines.
+        // Time-critical deadlines (0..3.75s) cause libtorrent to cancel requests and snub/drop
+        // healthy high-latency peers during concurrent Telegram uploads.
         var assigned = 0
         for (file in meta.staticFiles) {
             if (file.index !in effectiveSelection || file.sizeBytes <= 0L) continue
@@ -836,8 +880,6 @@ class LibTorrentEngine(
             for (piece in maxOf(firstPiece, firstMissing)..lastPiece) {
                 if (!pieces.getBit(piece)) {
                     handle.piecePriority(piece, Priority.TOP_PRIORITY)
-                    handle.setPieceDeadline(piece, deadlineMs)
-                    deadlineMs += DEADLINE_STEP_MS
                     assigned++
                     if (assigned >= SEQUENTIAL_WINDOW_PIECES) return
                 }
@@ -907,12 +949,30 @@ class LibTorrentEngine(
         const val MIN_SNAPSHOT_INTERVAL_MS = 250L
         const val STATE_SAVE_INTERVAL_TICKS = 30
         const val RESUME_SAVE_INTERVAL_TICKS = 20
-        const val DEADLINE_STEP_MS = 250
-        const val SEQUENTIAL_WINDOW_PIECES = 16
+        const val SEQUENTIAL_WINDOW_PIECES = 24
         const val MAX_EOF_RETRIES = 3
-        const val TORRENT_UPLOAD_CAP_BYTES_PER_SEC = 64 * 1024
+        const val ZERO_PEER_REANNOUNCE_MS = 20_000L
+        const val STALL_REANNOUNCE_MS = 45_000L
+        const val REANNOUNCE_COOLDOWN_MS = 30_000L
+        const val TORRENT_UPLOAD_CAP_BYTES_PER_SEC = 96 * 1024
         const val DHT_BOOTSTRAP_NODES =
             "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.libtorrent.org:25401"
+
+        internal fun shouldReannounceStalled(
+            userPaused: Boolean,
+            isFinished: Boolean,
+            peers: Int,
+            downloadSpeedBytesPerSec: Long,
+            nowMs: Long,
+            lastProgressAtMs: Long,
+            lastReannounceAtMs: Long
+        ): Boolean {
+            if (userPaused || isFinished) return false
+            if (downloadSpeedBytesPerSec > 0L) return false
+            if (lastReannounceAtMs > 0L && nowMs - lastReannounceAtMs < REANNOUNCE_COOLDOWN_MS) return false
+            val idleMs = nowMs - lastProgressAtMs
+            return (peers == 0 && idleMs >= ZERO_PEER_REANNOUNCE_MS) || idleMs >= STALL_REANNOUNCE_MS
+        }
 
         internal fun classifyTorrentError(
             errorMessage: String,

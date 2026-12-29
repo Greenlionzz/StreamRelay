@@ -414,6 +414,40 @@ class StreamRelayCoreTest {
         )
     }
 
+    @Test
+    fun `shouldReannounceStalled triggers on zero peers or stalled downloads with cooldown`() {
+        val base = 100_000L
+        // Active speed -> never re-announce
+        assertEquals(
+            false,
+            LibTorrentEngine.shouldReannounceStalled(false, false, 0, 1024L, base + 60_000L, base, 0L)
+        )
+        // Paused or finished -> never re-announce
+        assertEquals(
+            false,
+            LibTorrentEngine.shouldReannounceStalled(true, false, 0, 0L, base + 60_000L, base, 0L)
+        )
+        assertEquals(
+            false,
+            LibTorrentEngine.shouldReannounceStalled(false, true, 0, 0L, base + 60_000L, base, 0L)
+        )
+        // Zero peers for >= 20s -> re-announce
+        assertEquals(
+            true,
+            LibTorrentEngine.shouldReannounceStalled(false, false, 0, 0L, base + 20_000L, base, 0L)
+        )
+        // Cooldown respected
+        assertEquals(
+            false,
+            LibTorrentEngine.shouldReannounceStalled(false, false, 0, 0L, base + 25_000L, base, base + 10_000L)
+        )
+        // Stalled with peers for >= 45s -> re-announce
+        assertEquals(
+            true,
+            LibTorrentEngine.shouldReannounceStalled(false, false, 5, 0L, base + 45_000L, base, 0L)
+        )
+    }
+
     private class FakeTaskDao(initial: TorrentTaskEntity) : TorrentTaskDao {
         private val map = MutableStateFlow(mapOf(initial.id to initial))
         override suspend fun upsert(task: TorrentTaskEntity) {
