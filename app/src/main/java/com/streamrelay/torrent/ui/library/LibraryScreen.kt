@@ -786,23 +786,11 @@ internal fun FullScreenNowPlaying(
     val playerState = state.playerState
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val reducedMotion = rememberReducedMotion()
     val dismissThresholdPx = remember(density) { with(density) { 112.dp.toPx() } }
-    val dismissExitPx = remember(density) { with(density) { 420.dp.toPx() } }
     val velocityThreshold = remember(density) { with(density) { 800.dp.toPx() } }
     val dragOffsetY = remember { Animatable(0f) }
 
-    val collapseWithAnimation: () -> Unit = {
-        scope.launch {
-            if (reducedMotion) {
-                onCollapse()
-            } else {
-                dragOffsetY.animateTo(dismissExitPx, tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut))
-                onCollapse()
-                dragOffsetY.snapTo(0f)
-            }
-        }
-    }
+    val collapseWithAnimation: () -> Unit = { onCollapse() }
 
     val listState = rememberLazyListState()
     val slideDownConnection = remember(dismissThresholdPx, velocityThreshold) {
@@ -829,13 +817,8 @@ internal fun FullScreenNowPlaying(
                 if (current <= 0f) return Velocity.Zero
                 val flickingBack = available.y < -250f
                 if (!flickingBack && (current >= dismissThresholdPx || available.y >= velocityThreshold)) {
-                    dragOffsetY.animateTo(
-                        targetValue = dismissExitPx,
-                        initialVelocity = available.y.coerceAtLeast(0f),
-                        animationSpec = tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut)
-                    )
+                    // Hand off straight to the parent AnimatedVisibility exit so there is zero snap/flash.
                     onCollapse()
-                    dragOffsetY.snapTo(0f)
                 } else {
                     dragOffsetY.animateTo(0f, initialVelocity = available.y, animationSpec = RelayMotion.gestureSpring())
                 }

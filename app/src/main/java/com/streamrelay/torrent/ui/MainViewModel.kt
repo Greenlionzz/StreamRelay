@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.service.TorrentPipelineService
+import com.streamrelay.torrent.core.sync.GistSyncManager
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
 import com.streamrelay.torrent.core.telegram.TelegramClient
 import com.streamrelay.torrent.core.telegram.TelegramCredentials
@@ -41,6 +42,7 @@ data class MainUiState(
     val taskCovers: Map<String, String> = emptyMap(),
     val errorBanner: String? = null,
     val refreshingChannels: Boolean = false,
+    val syncingGist: Boolean = false,
     val pendingSourceUri: String? = null,
     val pendingIsTorrentFile: Boolean = false
 )
@@ -52,11 +54,13 @@ class MainViewModel(
     private val torrentTaskDao: TorrentTaskDao,
     private val channelDao: ChannelDao,
     private val audiobookDao: AudiobookDao,
-    private val appPreferences: AppPreferences
+    private val appPreferences: AppPreferences,
+    private val gistSyncManager: GistSyncManager
 ) : AndroidViewModel(app) {
 
     private val transientError = MutableStateFlow<String?>(null)
     private val refreshing = MutableStateFlow(false)
+    private val syncingGist = MutableStateFlow(false)
     private val pendingIntentSource = MutableStateFlow<Pair<String, Boolean>?>(null)
 
     private val baseState = combine(
@@ -90,12 +94,13 @@ class MainViewModel(
         taskCoversFlow,
         transientError,
         refreshing,
-        pendingIntentSource
-    ) { base, covers, err, isRefreshing, pending ->
+        combine(syncingGist, pendingIntentSource) { gist, pending -> gist to pending }
+    ) { base, covers, err, isRefreshing, (isGistSyncing, pending) ->
         base.copy(
             taskCovers = covers,
             errorBanner = err,
             refreshingChannels = isRefreshing,
+            syncingGist = isGistSyncing,
             pendingSourceUri = pending?.first,
             pendingIsTorrentFile = pending?.second ?: false
         )
@@ -117,6 +122,7 @@ class MainViewModel(
             telegramClient.authState.collect { state ->
                 if (state is TelegramAuthState.Ready) {
                     refreshChannels()
+                    gistSyncManager.scheduleAutoSync(delayMs = 1_500L)
                 }
             }
         }
@@ -249,6 +255,33 @@ class MainViewModel(
             skipBackSeconds = skipBackSeconds,
             skipForwardSeconds = skipForwardSeconds
         )
+    }
+
+    fun saveGistSettings(token: String, gistId: String, autoSync: Boolean) = viewModelScope.launch {
+        appPreferences.saveGistSettings(token = token, gistId = gistId, autoSync = autoSync)
+    }
+
+    fun syncGistNow(token: String? = null, gistId: String? = null, autoSync: Boolean? = null) {
+        if (syncingGist.value) return
+        viewModelScope.launch {
+            if (token != null && gistId != null && autoSync != null) {
+                appPreferences.saveGistSettings(token = token, gistId = gistId, autoSync = autoSync)
+            }
+            syncingGist.value = true
+            runCatching {
+                gistSyncManager.syncNow()
+            }.onSuccess { result ->
+                transientError.value = buildString {
+                    append("Gist synced")
+                    if (result.pulledCount > 0) append(" · pulled ${result.pulledCount}")
+                    if (result.bookmarksPulled > 0) append(" · ${result.bookmarksPulled} bookmarks")
+                    if (result.pushed) append(" · uploaded")
+                }
+            }.onFailure { err ->
+                transientError.value = err.message ?: "GitHub Gist sync failed"
+            }
+            syncingGist.value = false
+        }
     }
 
     fun addTorrent(

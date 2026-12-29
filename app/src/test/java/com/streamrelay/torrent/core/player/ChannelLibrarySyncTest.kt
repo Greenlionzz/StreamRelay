@@ -217,6 +217,7 @@ class ChannelLibrarySyncTest {
         override suspend fun byId(id: String): AudiobookEntity? = map.value[id]
         override suspend fun byTaskId(taskId: String): AudiobookEntity? = map.value.values.firstOrNull { it.taskId == taskId }
         override fun observeAll(): Flow<List<AudiobookEntity>> = map.map { it.values.toList() }
+        override suspend fun getAll(): List<AudiobookEntity> = map.value.values.toList()
         override fun observeByShelf(shelf: String): Flow<List<AudiobookEntity>> =
             map.map { m -> m.values.filter { it.shelf == shelf } }
 

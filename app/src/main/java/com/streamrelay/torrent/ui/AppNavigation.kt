@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -226,8 +227,11 @@ fun StreamRelayAppNav(
         SettingsDialog(
             prefs = mainState.prefs,
             channels = mainState.channels,
+            syncingGist = mainState.syncingGist,
             onSaveSources = mainViewModel::saveSources,
             onSavePlaybackSettings = mainViewModel::savePlaybackSettings,
+            onSaveGistSettings = mainViewModel::saveGistSettings,
+            onSyncGistNow = mainViewModel::syncGistNow,
             onSelectDefaultChat = mainViewModel::selectDefaultChat,
             onRefreshChannels = mainViewModel::refreshChannels,
             onCreateChannel = mainViewModel::createPrivateChannel,
@@ -539,45 +543,38 @@ fun StreamRelayAppNav(
             label = "snackbar_offset"
         )
 
-        if (isFullPlayerOpen) {
-            libraryState.playerState.currentCoverUrl?.takeIf { it.isNotBlank() }?.let {
-                PlayerBackdrop(coverUrl = it, modifier = Modifier.matchParentSize())
-            }
-            var showPlayerBookmarkSheet by remember { mutableStateOf(false) }
-            if (showPlayerBookmarkSheet) {
-                AddBookmarkSheet(
-                    timestampMs = libraryState.playerState.positionMs,
-                    onDismiss = { showPlayerBookmarkSheet = false },
-                    onSave = { label, note ->
-                        showPlayerBookmarkSheet = false
-                        libraryViewModel.addBookmark(label, note)
-                    }
-                )
-            }
-            FullScreenNowPlaying(
-                state = libraryState,
-                onTogglePlayPause = libraryViewModel::togglePlayPause,
-                onSeekTo = libraryViewModel::seekTo,
-                onSkipBy = libraryViewModel::skipBy,
-                onNextTrack = libraryViewModel::nextTrack,
-                onPreviousTrack = libraryViewModel::previousTrack,
-                onSetSpeed = libraryViewModel::setSpeed,
-                onSetSleepTimer = libraryViewModel::setSleepTimer,
-                onToggleSkipSilence = libraryViewModel::toggleSkipSilence,
-                onToggleVolumeBoost = libraryViewModel::toggleVolumeBoost,
-                onAddBookmarkClick = { showPlayerBookmarkSheet = true },
-                onPlayBook = libraryViewModel::playBook,
-                onJumpToBookmark = libraryViewModel::jumpToBookmark,
-                onDeleteBookmark = libraryViewModel::deleteBookmark,
-                onCollapse = { isPlayerExpanded = false }
+        val shellScale by animateFloatAsState(
+            targetValue = if (isFullPlayerOpen && !reducedMotion) 0.965f else 1f,
+            animationSpec = tween(durationMillis = 320, easing = RelayMotion.DrawerCurve),
+            label = "shell_scale"
+        )
+        val shellAlpha by animateFloatAsState(
+            targetValue = if (isFullPlayerOpen) 0.65f else 1f,
+            animationSpec = tween(durationMillis = 260, easing = RelayMotion.EaseOut),
+            label = "shell_alpha"
+        )
+
+        var showPlayerBookmarkSheet by remember { mutableStateOf(false) }
+        if (showPlayerBookmarkSheet) {
+            AddBookmarkSheet(
+                timestampMs = libraryState.playerState.positionMs,
+                onDismiss = { showPlayerBookmarkSheet = false },
+                onSave = { label, note ->
+                    showPlayerBookmarkSheet = false
+                    libraryViewModel.addBookmark(label, note)
+                }
             )
-            return@BoxWithConstraints
         }
 
         CompositionLocalProvider(LocalFloatingBottomInset provides floatingBottomInset) {
             Scaffold(
                 containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets.statusBars
+                contentWindowInsets = WindowInsets.statusBars,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = shellScale
+                    scaleY = shellScale
+                    alpha = shellAlpha
+                }
             ) { statusPadding ->
                 Box(
                     modifier = Modifier
@@ -585,23 +582,21 @@ fun StreamRelayAppNav(
                         .padding(statusPadding)
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Global Vyse-style top header bar (hidden in full-screen Now Playing)
-                        if (!isFullPlayerOpen) {
-                            VyseTopBar(
-                                isWide = useRail,
-                                searchQuery = discoverState.query,
-                                isSyncing = libraryState.isSyncing,
-                                showCrashUi = showCrashUi,
-                                onSearchQueryChange = { discoverViewModel.updateQuery(it) },
-                                onSearchSubmit = {
-                                    currentTab = AppTab.DISCOVER
-                                    discoverViewModel.submitSearch()
-                                },
-                                onSyncClick = libraryViewModel::syncChannel,
-                                onSettingsClick = { showSettings = true },
-                                onCrashClick = { if (CrashLogger.isEnabled) showCrashLog = true }
-                            )
-                        }
+                        // Global Vyse-style top header bar
+                        VyseTopBar(
+                            isWide = useRail,
+                            searchQuery = discoverState.query,
+                            isSyncing = libraryState.isSyncing,
+                            showCrashUi = showCrashUi,
+                            onSearchQueryChange = { discoverViewModel.updateQuery(it) },
+                            onSearchSubmit = {
+                                currentTab = AppTab.DISCOVER
+                                discoverViewModel.submitSearch()
+                            },
+                            onSyncClick = libraryViewModel::syncChannel,
+                            onSettingsClick = { showSettings = true },
+                            onCrashClick = { if (CrashLogger.isEnabled) showCrashLog = true }
+                        )
 
                         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             // Floating rounded-pill Navigation Rail (matching reference screenshots 2 & 3)
@@ -696,16 +691,16 @@ fun StreamRelayAppNav(
                             enter = if (reducedMotion) {
                                 fadeIn(tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut))
                             } else {
-                                slideInVertically(tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut)) { it / 2 } +
-                                    scaleIn(tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut), initialScale = 0.95f) +
-                                    fadeIn(tween(RelayMotion.OverlayEnterMs, easing = RelayMotion.EaseOut))
+                                slideInVertically(tween(280, easing = RelayMotion.DrawerCurve)) { it / 2 } +
+                                    scaleIn(tween(280, easing = RelayMotion.DrawerCurve), initialScale = 0.95f) +
+                                    fadeIn(tween(220, easing = RelayMotion.EaseOut))
                             },
                             exit = if (reducedMotion) {
-                                fadeOut(tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut))
+                                fadeOut(tween(160, easing = RelayMotion.EaseOut))
                             } else {
-                                slideOutVertically(tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut)) { it / 2 } +
-                                    scaleOut(tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut), targetScale = 0.95f) +
-                                    fadeOut(tween(RelayMotion.ExitMs, easing = RelayMotion.EaseOut))
+                                slideOutVertically(tween(180, easing = RelayMotion.EaseOut)) { it / 2 } +
+                                    scaleOut(tween(160, easing = RelayMotion.EaseOut), targetScale = 0.95f) +
+                                    fadeOut(tween(140, easing = RelayMotion.EaseOut))
                             }
                         ) {
                             FloatingMiniPlayerBar(
@@ -769,6 +764,53 @@ fun StreamRelayAppNav(
                             .padding(horizontal = 16.dp, vertical = snackbarBottomOffset)
                     )
                 }
+            }
+        }
+
+        // Smooth full-screen player sheet rising from / collapsing back to the floating mini player.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isFullPlayerOpen,
+            enter = if (reducedMotion) {
+                fadeIn(tween(220, easing = RelayMotion.EaseOut))
+            } else {
+                slideInVertically(tween(340, easing = RelayMotion.DrawerCurve)) { it } +
+                    scaleIn(tween(340, easing = RelayMotion.DrawerCurve), initialScale = 0.96f) +
+                    fadeIn(tween(220, easing = RelayMotion.EaseOut))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(180, easing = RelayMotion.EaseOut))
+            } else {
+                slideOutVertically(tween(280, easing = RelayMotion.EaseOut)) { it } +
+                    scaleOut(tween(260, easing = RelayMotion.EaseOut), targetScale = 0.96f) +
+                    fadeOut(tween(220, easing = RelayMotion.EaseOut))
+            },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(RelayColors.Obsidian)
+            ) {
+                libraryState.playerState.currentCoverUrl?.takeIf { it.isNotBlank() }?.let {
+                    PlayerBackdrop(coverUrl = it, modifier = Modifier.matchParentSize())
+                }
+                FullScreenNowPlaying(
+                    state = libraryState,
+                    onTogglePlayPause = libraryViewModel::togglePlayPause,
+                    onSeekTo = libraryViewModel::seekTo,
+                    onSkipBy = libraryViewModel::skipBy,
+                    onNextTrack = libraryViewModel::nextTrack,
+                    onPreviousTrack = libraryViewModel::previousTrack,
+                    onSetSpeed = libraryViewModel::setSpeed,
+                    onSetSleepTimer = libraryViewModel::setSleepTimer,
+                    onToggleSkipSilence = libraryViewModel::toggleSkipSilence,
+                    onToggleVolumeBoost = libraryViewModel::toggleVolumeBoost,
+                    onAddBookmarkClick = { showPlayerBookmarkSheet = true },
+                    onPlayBook = libraryViewModel::playBook,
+                    onJumpToBookmark = libraryViewModel::jumpToBookmark,
+                    onDeleteBookmark = libraryViewModel::deleteBookmark,
+                    onCollapse = { isPlayerExpanded = false }
+                )
             }
         }
     }

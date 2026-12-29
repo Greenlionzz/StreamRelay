@@ -28,10 +28,18 @@ data class UserPrefs(
     val skipSilenceEnabled: Boolean = false,
     val volumeBoostEnabled: Boolean = false,
     val skipBackSeconds: Int = DEFAULT_SKIP_BACK_SEC,
-    val skipForwardSeconds: Int = DEFAULT_SKIP_FORWARD_SEC
+    val skipForwardSeconds: Int = DEFAULT_SKIP_FORWARD_SEC,
+    val gistToken: String = "",
+    val gistId: String = "",
+    val gistAutoSync: Boolean = true,
+    val gistLastSyncAt: Long = 0L,
+    val gistLastSyncStatus: String = ""
 ) {
     val hasCredentials: Boolean
         get() = apiId > 0 && apiHash.isNotBlank()
+
+    val hasGistSync: Boolean
+        get() = gistToken.isNotBlank()
 
     companion object {
         const val DEFAULT_ABB_URL = "https://audiobookbay.lu"
@@ -61,7 +69,12 @@ class AppPreferences(private val context: Context) {
             skipSilenceEnabled = data[KEY_SKIP_SILENCE] ?: false,
             volumeBoostEnabled = data[KEY_VOLUME_BOOST] ?: false,
             skipBackSeconds = (data[KEY_SKIP_BACK_SEC] ?: UserPrefs.DEFAULT_SKIP_BACK_SEC).coerceIn(5, 120),
-            skipForwardSeconds = (data[KEY_SKIP_FORWARD_SEC] ?: UserPrefs.DEFAULT_SKIP_FORWARD_SEC).coerceIn(5, 120)
+            skipForwardSeconds = (data[KEY_SKIP_FORWARD_SEC] ?: UserPrefs.DEFAULT_SKIP_FORWARD_SEC).coerceIn(5, 120),
+            gistToken = data[KEY_GIST_TOKEN].orEmpty(),
+            gistId = data[KEY_GIST_ID].orEmpty(),
+            gistAutoSync = data[KEY_GIST_AUTO_SYNC] ?: true,
+            gistLastSyncAt = data[KEY_GIST_LAST_SYNC_AT] ?: 0L,
+            gistLastSyncStatus = data[KEY_GIST_LAST_SYNC_STATUS].orEmpty()
         )
     }
 
@@ -116,6 +129,25 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun saveGistSettings(token: String, gistId: String, autoSync: Boolean) {
+        context.streamRelayStore.edit {
+            it[KEY_GIST_TOKEN] = token.trim()
+            it[KEY_GIST_ID] = gistId.trim()
+            it[KEY_GIST_AUTO_SYNC] = autoSync
+        }
+    }
+
+    suspend fun updateGistId(gistId: String) {
+        context.streamRelayStore.edit { it[KEY_GIST_ID] = gistId.trim() }
+    }
+
+    suspend fun recordGistSyncResult(timestampMs: Long, status: String) {
+        context.streamRelayStore.edit {
+            it[KEY_GIST_LAST_SYNC_AT] = timestampMs
+            it[KEY_GIST_LAST_SYNC_STATUS] = status
+        }
+    }
+
     suspend fun setSkipSilence(enabled: Boolean) {
         context.streamRelayStore.edit { it[KEY_SKIP_SILENCE] = enabled }
     }
@@ -141,5 +173,10 @@ class AppPreferences(private val context: Context) {
         val KEY_VOLUME_BOOST = booleanPreferencesKey("volume_boost_enabled")
         val KEY_SKIP_BACK_SEC = intPreferencesKey("skip_back_seconds")
         val KEY_SKIP_FORWARD_SEC = intPreferencesKey("skip_forward_seconds")
+        val KEY_GIST_TOKEN = stringPreferencesKey("gist_token")
+        val KEY_GIST_ID = stringPreferencesKey("gist_id")
+        val KEY_GIST_AUTO_SYNC = booleanPreferencesKey("gist_auto_sync")
+        val KEY_GIST_LAST_SYNC_AT = longPreferencesKey("gist_last_sync_at")
+        val KEY_GIST_LAST_SYNC_STATUS = stringPreferencesKey("gist_last_sync_status")
     }
 }

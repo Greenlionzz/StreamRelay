@@ -9,6 +9,7 @@ import com.streamrelay.torrent.core.rss.RssRepository
 import com.streamrelay.torrent.core.sources.AudiobookBaySource
 import com.streamrelay.torrent.core.sources.ExttoSource
 import com.streamrelay.torrent.core.sources.SourceSearchManager
+import com.streamrelay.torrent.core.sync.GistSyncManager
 import com.streamrelay.torrent.core.telegram.TdLibTelegramClient
 import com.streamrelay.torrent.core.telegram.TelegramClient
 import com.streamrelay.torrent.core.telegram.TelegramLimits
@@ -59,8 +60,16 @@ val appModule = module {
         )
     }
 
+    single { GistSyncManager(audiobookDao = get(), bookmarkDao = get(), appPreferences = get()) }
     single { ChannelLibrarySync(telegramClient = get(), audiobookDao = get()) }
-    single { PlayerController(context = androidContext(), audiobookDao = get(), appPreferences = get()) }
+    single {
+        PlayerController(
+            context = androidContext(),
+            audiobookDao = get(),
+            appPreferences = get(),
+            gistSyncManager = get()
+        )
+    }
     single { DiscoverRepository() }
     single { AudiobookBaySource() }
     single { ExttoSource() }

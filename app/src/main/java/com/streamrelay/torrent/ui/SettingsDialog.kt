@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -30,22 +33,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.streamrelay.torrent.data.local.ChannelEntity
 import com.streamrelay.torrent.data.local.UserPrefs
+import com.streamrelay.torrent.ui.theme.GlassBorder
+import com.streamrelay.torrent.ui.theme.RelayBottomSheet
 import com.streamrelay.torrent.ui.theme.RelayColors
 import com.streamrelay.torrent.ui.theme.RelayPillChip
 import com.streamrelay.torrent.ui.theme.RelayTextField
-import com.streamrelay.torrent.ui.theme.GlassBorder
-import com.streamrelay.torrent.ui.theme.RelayBottomSheet
+import com.streamrelay.torrent.ui.theme.tabular
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsDialog(
     prefs: UserPrefs,
     channels: List<ChannelEntity>,
+    syncingGist: Boolean = false,
     onSaveSources: (String, Boolean, String, Boolean, String) -> Unit,
     onSavePlaybackSettings: (Boolean, Boolean, Boolean, Int, Int) -> Unit,
+    onSaveGistSettings: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onSyncGistNow: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onSelectDefaultChat: (Long) -> Unit,
     onRefreshChannels: () -> Unit,
     onCreateChannel: (String) -> Unit,
@@ -62,7 +73,11 @@ fun SettingsDialog(
     var volumeBoost by remember(prefs.volumeBoostEnabled) { mutableStateOf(prefs.volumeBoostEnabled) }
     var skipBackSec by remember(prefs.skipBackSeconds) { mutableStateOf(prefs.skipBackSeconds) }
     var skipForwardSec by remember(prefs.skipForwardSeconds) { mutableStateOf(prefs.skipForwardSeconds) }
+    var gistToken by remember(prefs.gistToken) { mutableStateOf(prefs.gistToken) }
+    var gistId by remember(prefs.gistId) { mutableStateOf(prefs.gistId) }
+    var gistAutoSync by remember(prefs.gistAutoSync) { mutableStateOf(prefs.gistAutoSync) }
     var newChannelTitle by remember { mutableStateOf("") }
+    val syncDateFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
     RelayBottomSheet(onDismiss = onDismiss) {
         Column(
@@ -380,6 +395,99 @@ fun SettingsDialog(
                 }
             }
 
+            // Cross-Device Sync (GitHub Gist)
+            Surface(
+                color = RelayColors.SurfaceCard,
+                border = GlassBorder,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Cross-Device Sync (GitHub Gist)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RelayColors.TextPrimary
+                    )
+                    Text(
+                        text = "Syncs Continue Listening positions, speeds, finished status, and bookmarks across devices via a private GitHub Gist.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextTertiary
+                    )
+                    RelayTextField(
+                        value = gistToken,
+                        onValueChange = { gistToken = it },
+                        placeholder = "GitHub token (gist scope)",
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    RelayTextField(
+                        value = gistId,
+                        onValueChange = { gistId = it },
+                        placeholder = "Gist ID (leave blank to auto-create)",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-sync on pause & startup", style = MaterialTheme.typography.titleSmall)
+                            val statusText = when {
+                                prefs.gistLastSyncStatus.isNotBlank() && prefs.gistLastSyncAt > 0L ->
+                                    "${prefs.gistLastSyncStatus} · ${syncDateFormat.format(Date(prefs.gistLastSyncAt))}"
+                                prefs.gistLastSyncStatus.isNotBlank() -> prefs.gistLastSyncStatus
+                                else -> "Not synced yet"
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = if (prefs.gistLastSyncStatus.startsWith("Error")) {
+                                    RelayColors.Coral
+                                } else {
+                                    RelayColors.TextTertiary
+                                }
+                            )
+                        }
+                        Switch(
+                            checked = gistAutoSync,
+                            onCheckedChange = { gistAutoSync = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RelayColors.OnAmber,
+                                checkedTrackColor = RelayColors.Amber
+                            )
+                        )
+                    }
+                    FilledTonalButton(
+                        enabled = gistToken.isNotBlank() && !syncingGist,
+                        onClick = { onSyncGistNow(gistToken, gistId, gistAutoSync) },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = RelayColors.SurfaceHigh,
+                            contentColor = RelayColors.Amber
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                    ) {
+                        if (syncingGist) {
+                            CircularProgressIndicator(
+                                color = RelayColors.Amber,
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Syncing…")
+                        } else {
+                            Text("Sync Now")
+                        }
+                    }
+                }
+            }
+
             // Account
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -405,6 +513,7 @@ fun SettingsDialog(
                     onClick = {
                         onSaveSources(abbUrl, abbEnabled, exttoUrl, exttoEnabled, country)
                         onSavePlaybackSettings(smartRewind, skipSilence, volumeBoost, skipBackSec, skipForwardSec)
+                        onSaveGistSettings(gistToken, gistId, gistAutoSync)
                         onDismiss()
                     },
                     shape = CircleShape,

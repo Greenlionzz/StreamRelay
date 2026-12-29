@@ -61,7 +61,8 @@ data class PlayerState(
 class PlayerController(
     private val context: Context,
     private val audiobookDao: AudiobookDao,
-    private val appPreferences: AppPreferences
+    private val appPreferences: AppPreferences,
+    private val gistSyncManager: com.streamrelay.torrent.core.sync.GistSyncManager? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -183,10 +184,18 @@ class PlayerController(
     }
 
     fun togglePlayPause() = withController { mc ->
-        if (mc.isPlaying) mc.pause() else mc.play()
+        if (mc.isPlaying) {
+            mc.pause()
+            gistSyncManager?.scheduleAutoSync()
+        } else {
+            mc.play()
+        }
     }
 
-    fun pause() = withController { mc -> mc.pause() }
+    fun pause() = withController { mc ->
+        mc.pause()
+        gistSyncManager?.scheduleAutoSync()
+    }
 
     /** Pauses playback (so progress persists), stops streaming, clears the queue, and dismisses the mini player. */
     fun stopAndClose() = withController { mc ->
@@ -196,6 +205,7 @@ class PlayerController(
         sleepEndMs = 0L
         sleepAtTrackEnd = false
         syncFromController(mc)
+        gistSyncManager?.scheduleAutoSync(delayMs = 1_500L)
         _state.update {
             it.copy(
                 currentBookId = null,

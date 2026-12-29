@@ -123,6 +123,9 @@ interface AudiobookDao {
     @Query("SELECT * FROM audiobooks ORDER BY COALESCE(lastPlayedAt, addedAt) DESC")
     fun observeAll(): Flow<List<AudiobookEntity>>
 
+    @Query("SELECT * FROM audiobooks")
+    suspend fun getAll(): List<AudiobookEntity>
+
     @Query(
         """SELECT * FROM audiobooks
            WHERE shelf = :shelf
@@ -182,6 +185,9 @@ interface BookmarkDao {
 
     @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    suspend fun getAll(): List<BookmarkEntity>
 
     @Query("SELECT * FROM bookmarks WHERE audiobookId = :audiobookId ORDER BY trackIndex ASC, positionMs ASC")
     fun observeForBook(audiobookId: String): Flow<List<BookmarkEntity>>
