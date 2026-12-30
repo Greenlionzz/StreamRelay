@@ -1,6 +1,10 @@
 package com.streamrelay.torrent.core.seedr
 
+import kotlinx.coroutines.runBlocking
+import okhttp3.Request
+import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -28,11 +32,72 @@ class SeedrClientTest {
         assertEquals(5, dc.intervalSeconds)
 
         assertTrue(client.parseTokenPoll("""{"error":"authorization_pending"}""") is SeedrTokenPollResult.Pending)
+        assertTrue(client.parseTokenPoll("""{"error":"slow_down"}""") is SeedrTokenPollResult.Pending)
+
         val auth = client.parseTokenPoll("""{"access_token":"tok-abc","refresh_token":"ref-xyz"}""")
         assertTrue(auth is SeedrTokenPollResult.Authorized)
         assertEquals("tok-abc", (auth as SeedrTokenPollResult.Authorized).accessToken)
         assertEquals("ref-xyz", auth.refreshToken)
-        assertTrue(client.parseTokenPoll("""{"error":"access_denied"}""") is SeedrTokenPollResult.Error)
+
+        val denied = client.parseTokenPoll("""{"error":"access_denied"}""") as SeedrTokenPollResult.Error
+        assertTrue(denied.isTerminal)
+
+        val missing = client.parseTokenPoll("""{"error":"device doesn't exist"}""", httpCode = 401) as SeedrTokenPollResult.Error
+        assertTrue(missing.isTerminal)
+        assertTrue(missing.message.contains("401"))
+    }
+
+    @Test
+    fun `encodes device code and handles unexpected poll payloads without hanging`() {
+        val encoded = SeedrClient.buildDeviceAuthUrl("ab+c/d=e&f")
+        assertTrue(encoded.contains("device_code=ab%2Bc%2Fd%3De%26f"))
+        assertTrue(encoded.contains("client_id=seedr_xbmc"))
+
+        val alias = client.parseTokenPoll("""{"token":"tok-alias"}""") as SeedrTokenPollResult.Authorized
+        assertEquals("tok-alias", alias.accessToken)
+
+        val nested = client.parseTokenPoll("""{"data":{"access_token":"tok-nested","refresh_token":"ref-n"}}""") as SeedrTokenPollResult.Authorized
+        assertEquals("tok-nested", nested.accessToken)
+        assertEquals("ref-n", nested.refreshToken)
+
+        val emptyObj = client.parseTokenPoll("""{}""") as SeedrTokenPollResult.Error
+        assertFalse(emptyObj.isTerminal)
+        assertTrue(emptyObj.message.contains("Unexpected Seedr response"))
+
+        val blankErr = client.parseTokenPoll("""{"error":""}""") as SeedrTokenPollResult.Error
+        assertFalse(blankErr.isTerminal)
+
+        val html = client.parseTokenPoll("<html>Cloudflare challenge</html>", httpCode = 403) as SeedrTokenPollResult.Error
+        assertFalse(html.isTerminal)
+        assertTrue(html.message.contains("403"))
+    }
+
+    @Test
+    fun `falls back to POST on GET 405 and uses seedr_chrome for refresh`() = runBlocking {
+        val seen = mutableListOf<Request>()
+        val fallbackClient = SeedrClient { req ->
+            seen += req
+            when {
+                req.url.encodedPath.endsWith("/api/device/authorize") && req.method == "GET" ->
+                    405 to "Method Not Allowed"
+                req.url.encodedPath.endsWith("/api/device/authorize") && req.method == "POST" ->
+                    200 to """{"access_token":"tok-post","refresh_token":"ref-post"}"""
+                req.url.encodedPath.endsWith("/oauth_test/token.php") && req.method == "POST" ->
+                    200 to """{"access_token":"tok-refreshed"}"""
+                else -> 500 to "{}"
+            }
+        }
+
+        val polled = fallbackClient.pollDeviceToken("code+1") as SeedrTokenPollResult.Authorized
+        assertEquals("tok-post", polled.accessToken)
+        assertEquals(2, seen.size)
+        assertEquals("GET", seen[0].method)
+        assertEquals("POST", seen[1].method)
+
+        fallbackClient.refreshAccessToken("ref-123")
+        val refreshBody = Buffer().also { seen.last().body!!.writeTo(it) }.readUtf8()
+        assertTrue(refreshBody.contains("client_id=seedr_chrome"))
+        assertTrue(refreshBody.contains("grant_type=refresh_token"))
     }
 
     @Test

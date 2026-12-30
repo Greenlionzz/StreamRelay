@@ -32,8 +32,10 @@ import com.streamrelay.torrent.data.local.UserPrefs
 import com.streamrelay.torrent.ui.discover.PendingTransferDraft
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class MainUiState(
     val authState: TelegramAuthState = TelegramAuthState.Uninitialized,
@@ -58,7 +61,8 @@ data class MainUiState(
     val pendingSourceUri: String? = null,
     val pendingIsTorrentFile: Boolean = false,
     val seedrDeviceCode: SeedrDeviceCode? = null,
-    val seedrConnecting: Boolean = false
+    val seedrConnecting: Boolean = false,
+    val seedrPollStatus: String? = null
 )
 
 class MainViewModel(
@@ -82,6 +86,8 @@ class MainViewModel(
     private val pendingIntentSource = MutableStateFlow<Pair<String, Boolean>?>(null)
     private val seedrDeviceCode = MutableStateFlow<SeedrDeviceCode?>(null)
     private val seedrConnecting = MutableStateFlow(false)
+    private val seedrPollStatus = MutableStateFlow<String?>(null)
+    private val seedrImmediatePoll = Channel<Unit>(Channel.CONFLATED)
     private var seedrAuthJob: Job? = null
 
     private val baseState = combine(
@@ -110,7 +116,11 @@ class MainViewModel(
         }
     }
 
-    private val seedrFlow = combine(seedrDeviceCode, seedrConnecting) { code, busy -> code to busy }
+    private val seedrFlow = combine(
+        seedrDeviceCode,
+        seedrConnecting,
+        seedrPollStatus
+    ) { code, busy, status -> Triple(code, busy, status) }
 
     val uiState: StateFlow<MainUiState> = combine(
         baseState,
@@ -118,7 +128,7 @@ class MainViewModel(
         transientError,
         combine(refreshing, syncingGist, pendingIntentSource) { r, g, p -> Triple(r, g, p) },
         seedrFlow
-    ) { base, covers, err, (isRefreshing, isGistSyncing, pending), (sCode, sBusy) ->
+    ) { base, covers, err, (isRefreshing, isGistSyncing, pending), (sCode, sBusy, sStatus) ->
         base.copy(
             taskCovers = covers,
             errorBanner = err,
@@ -127,7 +137,8 @@ class MainViewModel(
             pendingSourceUri = pending?.first,
             pendingIsTorrentFile = pending?.second ?: false,
             seedrDeviceCode = sCode,
-            seedrConnecting = sBusy
+            seedrConnecting = sBusy,
+            seedrPollStatus = sStatus
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
 
@@ -332,6 +343,9 @@ class MainViewModel(
         if (telegramClient.authState.value is TelegramAuthState.Ready) {
             gistSyncManager.scheduleForegroundSync()
         }
+        if (seedrDeviceCode.value != null) {
+            checkSeedrAuthNow()
+        }
     }
 
     fun saveGistSettings(token: String, gistId: String, autoSync: Boolean) = viewModelScope.launch {
@@ -444,49 +458,89 @@ class MainViewModel(
 
     fun startSeedrDeviceAuth() {
         seedrAuthJob?.cancel()
+        seedrImmediatePoll.tryReceive() // clear any stale trigger
         seedrConnecting.value = true
+        seedrPollStatus.value = null
         seedrAuthJob = viewModelScope.launch {
-            runCatching {
+            try {
                 val code = seedrClient.requestDeviceCode()
                 seedrDeviceCode.value = code
+                seedrPollStatus.value = "Waiting for approval…"
                 val deadline = System.currentTimeMillis() + code.expiresInSeconds * 1000L
-                val intervalMs = code.intervalSeconds.coerceAtLeast(3) * 1000L
+                val intervalMs = code.intervalSeconds.coerceIn(3, 10) * 1000L
+                var attempt = 0
                 while (isActive && System.currentTimeMillis() < deadline) {
-                    delay(intervalMs)
-                    when (val poll = seedrClient.pollDeviceToken(code.deviceCode)) {
-                        is SeedrTokenPollResult.Pending -> continue
+                    withTimeoutOrNull(intervalMs) {
+                        seedrImmediatePoll.receive()
+                    }
+                    if (!isActive) break
+                    attempt++
+                    seedrPollStatus.value = "Checking Seedr (attempt #$attempt)…"
+                    val poll = try {
+                        seedrClient.pollDeviceToken(code.deviceCode)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Exception) {
+                        seedrPollStatus.value = "Network hiccup — retrying (${err.message ?: "offline"})"
+                        continue
+                    }
+                    when (poll) {
+                        is SeedrTokenPollResult.Pending -> {
+                            seedrPollStatus.value = "Waiting for approval (checked #$attempt)"
+                        }
                         is SeedrTokenPollResult.Authorized -> {
                             appPreferences.saveSeedrAuth(poll.accessToken, poll.refreshToken)
                             seedrDeviceCode.value = null
                             seedrConnecting.value = false
+                            seedrPollStatus.value = null
                             refreshSeedrQuota()
                             transientError.value = "Seedr connected"
                             return@launch
                         }
                         is SeedrTokenPollResult.Error -> {
-                            seedrDeviceCode.value = null
-                            seedrConnecting.value = false
-                            transientError.value = "Seedr sign-in failed: ${poll.message}"
-                            return@launch
+                            if (poll.isTerminal) {
+                                seedrDeviceCode.value = null
+                                seedrConnecting.value = false
+                                seedrPollStatus.value = poll.message
+                                transientError.value = "Seedr sign-in failed: ${poll.message}"
+                                return@launch
+                            } else {
+                                seedrPollStatus.value = poll.message
+                            }
                         }
                     }
                 }
+                if (isActive) {
+                    seedrDeviceCode.value = null
+                    seedrConnecting.value = false
+                    seedrPollStatus.value = "Code expired. Please request a new code."
+                    transientError.value = "Seedr code expired. Please try again."
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
                 seedrDeviceCode.value = null
                 seedrConnecting.value = false
-                transientError.value = "Seedr code expired. Please try again."
-            }.onFailure { err ->
-                seedrDeviceCode.value = null
-                seedrConnecting.value = false
+                seedrPollStatus.value = err.message ?: "Failed to connect Seedr"
                 transientError.value = err.message ?: "Failed to connect Seedr"
             }
+        }
+    }
+
+    fun checkSeedrAuthNow() {
+        if (seedrDeviceCode.value != null) {
+            seedrPollStatus.value = "Checking Seedr…"
+            seedrImmediatePoll.trySend(Unit)
         }
     }
 
     fun cancelSeedrDeviceAuth() {
         seedrAuthJob?.cancel()
         seedrAuthJob = null
+        seedrImmediatePoll.tryReceive()
         seedrDeviceCode.value = null
         seedrConnecting.value = false
+        seedrPollStatus.value = null
     }
 
     fun refreshSeedrQuota() = viewModelScope.launch(Dispatchers.IO) {

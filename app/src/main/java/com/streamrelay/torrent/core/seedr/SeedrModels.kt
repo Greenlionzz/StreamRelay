@@ -20,7 +20,10 @@ sealed interface SeedrTokenPollResult {
     ) : SeedrTokenPollResult
 
     data object Pending : SeedrTokenPollResult
-    data class Error(val message: String) : SeedrTokenPollResult
+    data class Error(
+        val message: String,
+        val isTerminal: Boolean = false
+    ) : SeedrTokenPollResult
 }
 
 data class SeedrAddResult(

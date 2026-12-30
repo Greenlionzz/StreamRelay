@@ -18,7 +18,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.CacheControl
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -34,38 +36,83 @@ class SeedrClient(
     private val rawExecutor: ((Request) -> Pair<Int, String>)? = null
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val authClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
     suspend fun requestDeviceCode(): SeedrDeviceCode = withContext(Dispatchers.IO) {
         val req = Request.Builder()
-            .url("$DEVICE_CODE_URL?client_id=$CLIENT_ID")
+            .url(buildDeviceCodeUrl())
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache, no-store")
+            .header("Pragma", "no-cache")
             .get()
             .build()
-        val (code, body) = execute(req)
+        val (code, body) = execute(req, useAuthClient = true)
         if (code !in 200..299) throw IOException("Seedr device code failed (HTTP $code)")
         parseDeviceCode(body)
     }
 
     suspend fun pollDeviceToken(deviceCode: String): SeedrTokenPollResult = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("$DEVICE_AUTH_URL?device_code=${deviceCode.trim()}&client_id=$CLIENT_ID")
+        val trimmedCode = deviceCode.trim()
+        val getReq = Request.Builder()
+            .url(buildDeviceAuthUrl(trimmedCode))
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache, no-store")
+            .header("Pragma", "no-cache")
             .get()
             .build()
-        val (_, body) = execute(req)
-        parseTokenPoll(body)
+        val (getCode, getBody) = execute(getReq, useAuthClient = true)
+        val getResult = parseTokenPoll(getBody, httpCode = getCode)
+
+        if (getResult is SeedrTokenPollResult.Authorized) {
+            return@withContext getResult
+        }
+        // Fallback to POST if GET returns 400/405/403 or a non-JSON body (e.g. proxy interference).
+        val shouldTryPost = getCode == 400 || getCode == 403 || getCode == 405 ||
+            (getResult is SeedrTokenPollResult.Error && !getResult.isTerminal && getCode in 200..299)
+        if (shouldTryPost) {
+            val form = FormBody.Builder()
+                .add("device_code", trimmedCode)
+                .add("client_id", CLIENT_ID)
+                .build()
+            val postReq = Request.Builder()
+                .url(DEVICE_AUTH_URL)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache, no-store")
+                .post(form)
+                .build()
+            val (postCode, postBody) = execute(postReq, useAuthClient = true)
+            val postResult = parseTokenPoll(postBody, httpCode = postCode)
+            if (postResult is SeedrTokenPollResult.Authorized || postResult !is SeedrTokenPollResult.Error) {
+                return@withContext postResult
+            }
+            return@withContext postResult
+        }
+        getResult
     }
 
     suspend fun refreshAccessToken(refreshToken: String): SeedrTokenPollResult = withContext(Dispatchers.IO) {
         val form = FormBody.Builder()
             .add("grant_type", "refresh_token")
             .add("refresh_token", refreshToken.trim())
-            .add("client_id", CLIENT_ID)
+            .add("client_id", REFRESH_CLIENT_ID)
             .build()
         val req = Request.Builder()
             .url(TOKEN_URL)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Accept", "application/json")
             .post(form)
             .build()
-        val (_, body) = execute(req)
-        parseTokenPoll(body)
+        val (code, body) = execute(req, useAuthClient = true)
+        parseTokenPoll(body, httpCode = code)
     }
 
     suspend fun getRootFolder(accessToken: String): SeedrFolderContents =
@@ -78,8 +125,12 @@ class SeedrClient(
             } else {
                 "$API_BASE/folder/$folderId"
             }
+            val url = path.toHttpUrl().newBuilder()
+                .addQueryParameter("access_token", accessToken)
+                .build()
             val req = Request.Builder()
-                .url("$path?access_token=$accessToken")
+                .url(url)
+                .header("Accept", "application/json")
                 .get()
                 .build()
             val (code, body) = execute(req)
@@ -201,19 +252,73 @@ class SeedrClient(
         )
     }
 
-    internal fun parseTokenPoll(body: String): SeedrTokenPollResult {
-        val obj = json.parseToJsonElement(body).jsonObject
-        val accessToken = obj["access_token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        if (accessToken != null) {
-            val refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    internal fun parseTokenPoll(body: String, httpCode: Int = 200): SeedrTokenPollResult {
+        val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrElse {
+            val snippet = body.trim().replace(Regex("\\s+"), " ").take(100)
+            val prefix = if (httpCode > 0) "HTTP $httpCode: " else ""
+            return SeedrTokenPollResult.Error(
+                message = "${prefix}unexpected non-JSON response${if (snippet.isNotBlank()) " ($snippet)" else ""}",
+                isTerminal = false
+            )
+        }
+
+        extractTokenPair(obj)?.let { (accessToken, refreshToken) ->
             return SeedrTokenPollResult.Authorized(accessToken, refreshToken)
         }
-        val err = obj["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        return if (err.isBlank() || err.contains("pending", ignoreCase = true) || err.contains("slow_down", ignoreCase = true)) {
-            SeedrTokenPollResult.Pending
-        } else {
-            SeedrTokenPollResult.Error(obj["error_description"]?.jsonPrimitive?.contentOrNull ?: err)
+
+        val errRaw = obj["error"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val errDesc = obj["error_description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val msg = errDesc.ifBlank { errRaw }
+
+        return when {
+            errRaw.equals("authorization_pending", ignoreCase = true) ||
+                errRaw.contains("pending", ignoreCase = true) ||
+                errRaw.equals("slow_down", ignoreCase = true) -> SeedrTokenPollResult.Pending
+
+            errRaw.isNotBlank() -> {
+                val lower = msg.lowercase()
+                val terminal = lower.contains("access_denied") ||
+                    lower.contains("denied") ||
+                    lower.contains("expired") ||
+                    lower.contains("doesn't exist") ||
+                    lower.contains("does not exist") ||
+                    lower.contains("invalid_device") ||
+                    lower.contains("invalid_grant") ||
+                    httpCode == 401
+                val formatted = if (httpCode >= 400) "HTTP $httpCode: $msg" else msg
+                SeedrTokenPollResult.Error(message = formatted, isTerminal = terminal)
+            }
+
+            httpCode >= 400 -> SeedrTokenPollResult.Error(
+                message = "HTTP $httpCode: authorization check failed",
+                isTerminal = httpCode == 401
+            )
+
+            else -> {
+                val keys = obj.keys.joinToString(", ").ifBlank { "empty" }
+                SeedrTokenPollResult.Error(
+                    message = "Unexpected Seedr response (keys: $keys)",
+                    isTerminal = false
+                )
+            }
         }
+    }
+
+    private fun extractTokenPair(obj: JsonObject): Pair<String, String>? {
+        val candidates = listOfNotNull(
+            obj,
+            obj["data"] as? JsonObject,
+            obj["result"] as? JsonObject
+        )
+        for (candidate in candidates) {
+            val access = candidate["access_token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: candidate["token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            if (access != null) {
+                val refresh = candidate["refresh_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                return access to refresh
+            }
+        }
+        return null
     }
 
     internal fun parseAddResult(body: String): SeedrAddResult {
@@ -303,9 +408,10 @@ class SeedrClient(
     private fun JsonElement.asDoubleSafe(): Double? =
         runCatching { jsonPrimitive.doubleOrNull ?: jsonPrimitive.contentOrNull?.toDoubleOrNull() }.getOrNull()
 
-    private fun execute(request: Request): Pair<Int, String> {
+    private fun execute(request: Request, useAuthClient: Boolean = false): Pair<Int, String> {
         rawExecutor?.let { return it(request) }
-        return httpClient.newCall(request).execute().use { resp ->
+        val client = if (useAuthClient) authClient else httpClient
+        return client.newCall(request).execute().use { resp ->
             resp.code to resp.body?.string().orEmpty()
         }
     }
@@ -320,6 +426,20 @@ class SeedrClient(
         const val RESOURCE_URL = "https://www.seedr.cc/oauth_test/resource.php"
         const val DEFAULT_VERIFY_URL = "https://www.seedr.cc/devices"
         const val CLIENT_ID = "seedr_xbmc"
+        const val REFRESH_CLIENT_ID = "seedr_chrome"
+
+        internal fun buildDeviceCodeUrl(): String =
+            DEVICE_CODE_URL.toHttpUrl().newBuilder()
+                .addQueryParameter("client_id", CLIENT_ID)
+                .build()
+                .toString()
+
+        internal fun buildDeviceAuthUrl(deviceCode: String): String =
+            DEVICE_AUTH_URL.toHttpUrl().newBuilder()
+                .addQueryParameter("device_code", deviceCode.trim())
+                .addQueryParameter("client_id", CLIENT_ID)
+                .build()
+                .toString()
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)

@@ -67,6 +67,7 @@ fun SettingsDialog(
     syncingGist: Boolean = false,
     seedrDeviceCode: SeedrDeviceCode? = null,
     seedrConnecting: Boolean = false,
+    seedrPollStatus: String? = null,
     onSaveSources: (String, Boolean, String, Boolean, String) -> Unit,
     onSavePlaybackSettings: (Boolean, Boolean, Boolean, Int, Int) -> Unit,
     onSaveAutoSleepSettings: (Boolean, Int, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
@@ -76,6 +77,7 @@ fun SettingsDialog(
     onSaveGistSettings: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onSyncGistNow: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onStartSeedrAuth: () -> Unit = {},
+    onCheckSeedrAuthNow: () -> Unit = {},
     onCancelSeedrAuth: () -> Unit = {},
     onDisconnectSeedr: () -> Unit = {},
     onSaveSeedrAutoDelete: (Boolean) -> Unit = {},
@@ -640,9 +642,18 @@ fun SettingsDialog(
                                         strokeWidth = 2.dp
                                     )
                                     Text(
-                                        "Waiting for authorization…",
+                                        text = seedrPollStatus ?: "Waiting for authorization…",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = RelayColors.TextTertiary
+                                        color = if (
+                                            seedrPollStatus != null &&
+                                            (seedrPollStatus.startsWith("HTTP") ||
+                                                seedrPollStatus.startsWith("Unexpected") ||
+                                                seedrPollStatus.startsWith("Network"))
+                                        ) {
+                                            RelayColors.Coral
+                                        } else {
+                                            RelayColors.TextTertiary
+                                        }
                                     )
                                 }
                             }
@@ -680,13 +691,27 @@ fun SettingsDialog(
                                 Text("Open Browser")
                             }
                         }
-                        TextButton(
-                            onClick = onCancelSeedrAuth,
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Cancel", color = RelayColors.TextTertiary)
+                            TextButton(onClick = onCheckSeedrAuthNow) {
+                                Text("Check Now", color = RelayColors.Amber)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            TextButton(onClick = onCancelSeedrAuth) {
+                                Text("Cancel", color = RelayColors.TextTertiary)
+                            }
                         }
                     } else {
+                        if (!seedrPollStatus.isNullOrBlank()) {
+                            Text(
+                                text = seedrPollStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.Coral
+                            )
+                        }
                         FilledTonalButton(
                             enabled = !seedrConnecting,
                             onClick = onStartSeedrAuth,
