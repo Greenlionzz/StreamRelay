@@ -543,11 +543,68 @@ class MainViewModel(
         seedrPollStatus.value = null
     }
 
+    fun loginSeedrWithPassword(email: String, password: String) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || password.isBlank()) {
+            seedrPollStatus.value = "Enter your Seedr email and password."
+            return
+        }
+        seedrAuthJob?.cancel()
+        seedrAuthJob = null
+        seedrImmediatePoll.tryReceive()
+        seedrDeviceCode.value = null
+        seedrConnecting.value = true
+        seedrPollStatus.value = "Signing in to Seedr…"
+        viewModelScope.launch {
+            try {
+                when (val result = seedrClient.loginWithPassword(cleanEmail, password)) {
+                    is SeedrTokenPollResult.Authorized -> {
+                        appPreferences.saveSeedrAuth(result.accessToken, result.refreshToken)
+                        seedrConnecting.value = false
+                        seedrPollStatus.value = null
+                        refreshSeedrQuota()
+                        transientError.value = "Seedr connected"
+                    }
+                    is SeedrTokenPollResult.Error -> {
+                        seedrConnecting.value = false
+                        seedrPollStatus.value = result.message
+                    }
+                    is SeedrTokenPollResult.Pending -> {
+                        seedrConnecting.value = false
+                        seedrPollStatus.value = "Seedr did not return a token. Please try again."
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                seedrConnecting.value = false
+                seedrPollStatus.value = err.message ?: "Seedr sign-in failed"
+            }
+        }
+    }
+
     fun refreshSeedrQuota() = viewModelScope.launch(Dispatchers.IO) {
-        val token = appPreferences.prefs.first().seedrAccessToken
+        val prefs = appPreferences.prefs.first()
+        var token = prefs.seedrAccessToken
         if (token.isBlank()) return@launch
         runCatching {
-            val root = seedrClient.getRootFolder(token)
+            val root = try {
+                seedrClient.getRootFolder(token)
+            } catch (expired: SeedrClient.SeedrAuthExpiredException) {
+                val refresh = prefs.seedrRefreshToken
+                if (refresh.isBlank()) throw expired
+                when (val refreshed = seedrClient.refreshAccessToken(refresh)) {
+                    is SeedrTokenPollResult.Authorized -> {
+                        token = refreshed.accessToken
+                        appPreferences.saveSeedrAuth(
+                            refreshed.accessToken,
+                            refreshed.refreshToken.ifBlank { refresh }
+                        )
+                        seedrClient.getRootFolder(token)
+                    }
+                    else -> throw expired
+                }
+            }
             appPreferences.updateSeedrQuota(root.spaceMaxBytes, root.spaceUsedBytes)
         }.onFailure { err ->
             transientError.value = err.message ?: "Could not check Seedr quota"

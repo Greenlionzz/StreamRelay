@@ -239,6 +239,7 @@ fun StreamRelayAppNav(
             onImportBackup = mainViewModel::importBackupFromUri,
             onSaveGistSettings = mainViewModel::saveGistSettings,
             onSyncGistNow = mainViewModel::syncGistNow,
+            onLoginSeedrPassword = mainViewModel::loginSeedrWithPassword,
             onStartSeedrAuth = mainViewModel::startSeedrDeviceAuth,
             onCheckSeedrAuthNow = mainViewModel::checkSeedrAuthNow,
             onCancelSeedrAuth = mainViewModel::cancelSeedrDeviceAuth,

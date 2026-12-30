@@ -99,6 +99,30 @@ class SeedrClient(
         getResult
     }
 
+    /**
+     * Authenticates via Seedr's active `seedr_chrome` OAuth password endpoint.
+     * Credentials are sent once over HTTPS to exchange for an access/refresh token and are never stored.
+     */
+    suspend fun loginWithPassword(email: String, password: String): SeedrTokenPollResult =
+        withContext(Dispatchers.IO) {
+            val form = FormBody.Builder()
+                .add("grant_type", "password")
+                .add("client_id", REFRESH_CLIENT_ID)
+                .add("type", "login")
+                .add("username", email.trim())
+                .add("password", password)
+                .build()
+            val req = Request.Builder()
+                .url(TOKEN_URL)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache, no-store")
+                .post(form)
+                .build()
+            val (code, body) = execute(req, useAuthClient = true)
+            parseTokenPoll(body, httpCode = code)
+        }
+
     suspend fun refreshAccessToken(refreshToken: String): SeedrTokenPollResult = withContext(Dispatchers.IO) {
         val form = FormBody.Builder()
             .add("grant_type", "refresh_token")
@@ -295,11 +319,26 @@ class SeedrClient(
             )
 
             else -> {
-                val keys = obj.keys.joinToString(", ").ifBlank { "empty" }
-                SeedrTokenPollResult.Error(
-                    message = "Unexpected Seedr response (keys: $keys)",
-                    isTerminal = false
-                )
+                if ("access_token" in obj) {
+                    val elem = obj["access_token"]
+                    val reason = when {
+                        elem == null || elem is kotlinx.serialization.json.JsonNull -> "null"
+                        elem is kotlinx.serialization.json.JsonPrimitive && elem.contentOrNull.isNullOrBlank() -> "empty"
+                        elem is JsonObject -> "object"
+                        elem is JsonArray -> "array"
+                        else -> "blank"
+                    }
+                    SeedrTokenPollResult.Error(
+                        message = "Seedr returned an $reason access_token (legacy device code auth is discontinued). Use Email & Password sign-in instead.",
+                        isTerminal = true
+                    )
+                } else {
+                    val keys = obj.keys.joinToString(", ").ifBlank { "empty" }
+                    SeedrTokenPollResult.Error(
+                        message = "Unexpected Seedr response (keys: $keys)",
+                        isTerminal = false
+                    )
+                }
             }
         }
     }
@@ -311,10 +350,12 @@ class SeedrClient(
             obj["result"] as? JsonObject
         )
         for (candidate in candidates) {
-            val access = candidate["access_token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: candidate["token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val accessElem = candidate["access_token"] as? kotlinx.serialization.json.JsonPrimitive
+                ?: candidate["token"] as? kotlinx.serialization.json.JsonPrimitive
+            val access = accessElem?.contentOrNull?.takeIf { it.isNotBlank() }
             if (access != null) {
-                val refresh = candidate["refresh_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val refresh = (candidate["refresh_token"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull.orEmpty()
                 return access to refresh
             }
         }

@@ -101,6 +101,34 @@ class SeedrClientTest {
     }
 
     @Test
+    fun `reports null or empty access_token as terminal and supports password login`() = runBlocking {
+        val nullTok = client.parseTokenPoll("""{"access_token":null,"token_type":"bearer","expires_in":3600}""") as SeedrTokenPollResult.Error
+        assertTrue(nullTok.isTerminal)
+        assertTrue(nullTok.message.contains("null access_token"))
+
+        val emptyTok = client.parseTokenPoll("""{"access_token":"","token_type":"bearer","expires_in":3600}""") as SeedrTokenPollResult.Error
+        assertTrue(emptyTok.isTerminal)
+        assertTrue(emptyTok.message.contains("empty access_token"))
+
+        val objTok = client.parseTokenPoll("""{"access_token":{},"token_type":"bearer"}""") as SeedrTokenPollResult.Error
+        assertTrue(objTok.isTerminal)
+        assertTrue(objTok.message.contains("object access_token"))
+
+        var capturedBody = ""
+        val pwClient = SeedrClient { req ->
+            capturedBody = Buffer().also { req.body!!.writeTo(it) }.readUtf8()
+            200 to """{"access_token":"tok-pw","refresh_token":"ref-pw"}"""
+        }
+        val loginRes = pwClient.loginWithPassword(" user@example.com ", "s3cr3t!") as SeedrTokenPollResult.Authorized
+        assertEquals("tok-pw", loginRes.accessToken)
+        assertEquals("ref-pw", loginRes.refreshToken)
+        assertTrue(capturedBody.contains("grant_type=password"))
+        assertTrue(capturedBody.contains("client_id=seedr_chrome"))
+        assertTrue(capturedBody.contains("type=login"))
+        assertTrue(capturedBody.contains("username=user%40example.com"))
+    }
+
+    @Test
     fun `parses add torrent and folder contents responses`() {
         val addOk = client.parseAddResult("""{"result":true,"user_torrent_id":99,"title":"Dune","torrent_hash":"AABB"}""")
         assertNull(addOk.error)

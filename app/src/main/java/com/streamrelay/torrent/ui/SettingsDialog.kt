@@ -76,6 +76,7 @@ fun SettingsDialog(
     onImportBackup: (Uri) -> Unit = {},
     onSaveGistSettings: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onSyncGistNow: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onLoginSeedrPassword: (String, String) -> Unit = { _, _ -> },
     onStartSeedrAuth: () -> Unit = {},
     onCheckSeedrAuthNow: () -> Unit = {},
     onCancelSeedrAuth: () -> Unit = {},
@@ -112,6 +113,8 @@ fun SettingsDialog(
     var gistToken by remember(prefs.gistToken) { mutableStateOf(prefs.gistToken) }
     var gistId by remember(prefs.gistId) { mutableStateOf(prefs.gistId) }
     var gistAutoSync by remember(prefs.gistAutoSync) { mutableStateOf(prefs.gistAutoSync) }
+    var seedrEmail by remember { mutableStateOf("") }
+    var seedrPassword by remember { mutableStateOf("") }
     var newChannelTitle by remember { mutableStateOf("") }
     val syncDateFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
@@ -549,7 +552,7 @@ fun SettingsDialog(
                         color = RelayColors.TextPrimary
                     )
                     Text(
-                        text = "Direct P2P stays default. Use Seedr for slow/old torrents up to 2 GB (free account) via device-code sign-in — no password stored.",
+                        text = "Direct P2P stays default. Use Seedr for slow/old torrents up to 2 GB (free account). Your password is sent once to Seedr for a token and never stored.",
                         style = MaterialTheme.typography.labelSmall,
                         color = RelayColors.TextTertiary
                     )
@@ -705,34 +708,60 @@ fun SettingsDialog(
                             }
                         }
                     } else {
+                        RelayTextField(
+                            value = seedrEmail,
+                            onValueChange = { seedrEmail = it },
+                            placeholder = "Seedr Email",
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        RelayTextField(
+                            value = seedrPassword,
+                            onValueChange = { seedrPassword = it },
+                            placeholder = "Seedr Password",
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         if (!seedrPollStatus.isNullOrBlank()) {
                             Text(
                                 text = seedrPollStatus,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = RelayColors.Coral
+                                color = if (seedrPollStatus.startsWith("Signing in")) {
+                                    RelayColors.TextSecondary
+                                } else {
+                                    RelayColors.Coral
+                                }
                             )
                         }
-                        FilledTonalButton(
-                            enabled = !seedrConnecting,
-                            onClick = onStartSeedrAuth,
+                        Button(
+                            enabled = !seedrConnecting && seedrEmail.isNotBlank() && seedrPassword.isNotBlank(),
+                            onClick = { onLoginSeedrPassword(seedrEmail, seedrPassword) },
                             shape = CircleShape,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = RelayColors.SurfaceHigh,
-                                contentColor = RelayColors.Amber
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RelayColors.Amber,
+                                contentColor = RelayColors.OnAmber
                             ),
                             modifier = Modifier.fillMaxWidth().height(44.dp)
                         ) {
                             if (seedrConnecting) {
                                 CircularProgressIndicator(
-                                    color = RelayColors.Amber,
+                                    color = RelayColors.OnAmber,
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text("Requesting code…")
+                                Text("Signing in…")
                             } else {
-                                Text("Connect Seedr (Device Code)")
+                                Text("Sign In to Seedr")
                             }
+                        }
+                        TextButton(
+                            enabled = !seedrConnecting,
+                            onClick = onStartSeedrAuth,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        ) {
+                            Text("Use Device Code (legacy)", color = RelayColors.TextTertiary)
                         }
                     }
                 }
