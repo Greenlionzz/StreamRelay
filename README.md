@@ -8,6 +8,25 @@ A standalone Android audiobook & podcast player built around a **Torrent-to-Tele
 
 ---
 
+## Screenshots
+
+### Discover
+![Discover Screen](docs/screenshots/discover.jpg)
+
+### Library
+![Library Screen](docs/screenshots/library.jpg)
+
+### Player
+![Now Playing Screen](docs/screenshots/player.jpg)
+
+### RSS Feeds
+![RSS Feeds Screen](docs/screenshots/rss.jpg)
+
+### Transfers (Direct P2P & Seedr Cloud)
+![Transfers Screen](docs/screenshots/transfers.jpg)
+
+---
+
 ## Features
 
 ### Torrent-to-Telegram Streaming Pipeline
