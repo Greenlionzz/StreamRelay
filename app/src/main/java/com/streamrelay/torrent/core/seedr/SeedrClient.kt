@@ -10,13 +10,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.CacheControl
 import okhttp3.FormBody
@@ -221,8 +221,8 @@ class SeedrClient(
             if (code == 401) throw SeedrAuthExpiredException("Seedr session expired. Reconnect in Settings.")
             if (code !in 200..299) throw IOException("Seedr file link failed (HTTP $code)")
             val obj = json.parseToJsonElement(body).jsonObject
-            obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: throw IOException(obj["error"]?.jsonPrimitive?.contentOrNull ?: "Seedr returned no download URL")
+            obj["url"].asStringSafe()?.takeIf { it.isNotBlank() }
+                ?: throw IOException(obj["error"].asStringSafe() ?: "Seedr returned no download URL")
         }
 
     suspend fun deleteItems(accessToken: String, items: List<SeedrDeleteEntry>) {
@@ -261,14 +261,14 @@ class SeedrClient(
 
     internal fun parseDeviceCode(body: String): SeedrDeviceCode {
         val obj = json.parseToJsonElement(body).jsonObject
-        val deviceCode = obj["device_code"]?.jsonPrimitive?.contentOrNull
+        val deviceCode = obj["device_code"].asStringSafe()
             ?: throw IOException("Seedr response missing device_code")
-        val userCode = obj["user_code"]?.jsonPrimitive?.contentOrNull
+        val userCode = obj["user_code"].asStringSafe()
             ?: throw IOException("Seedr response missing user_code")
-        val verificationUrl = obj["verification_url"]?.jsonPrimitive?.contentOrNull
+        val verificationUrl = obj["verification_url"].asStringSafe()
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_VERIFY_URL
-        val interval = obj["interval"]?.jsonPrimitive?.intOrNull ?: 5
-        val expiresIn = obj["expires_in"]?.jsonPrimitive?.intOrNull ?: 1800
+        val interval = obj["interval"].asIntSafe() ?: 5
+        val expiresIn = obj["expires_in"].asIntSafe() ?: 1800
         return SeedrDeviceCode(
             deviceCode = deviceCode,
             userCode = userCode,
@@ -292,8 +292,8 @@ class SeedrClient(
             return SeedrTokenPollResult.Authorized(accessToken, refreshToken)
         }
 
-        val errRaw = obj["error"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val errDesc = obj["error_description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val errRaw = obj["error"].asStringSafe()?.trim().orEmpty()
+        val errDesc = obj["error_description"].asStringSafe()?.trim().orEmpty()
         val msg = errDesc.ifBlank { errRaw }
 
         return when {
@@ -324,8 +324,8 @@ class SeedrClient(
                 if ("access_token" in obj) {
                     val elem = obj["access_token"]
                     val reason = when {
-                        elem == null || elem is kotlinx.serialization.json.JsonNull -> "null"
-                        elem is kotlinx.serialization.json.JsonPrimitive && elem.contentOrNull.isNullOrBlank() -> "empty"
+                        elem == null || elem is JsonNull -> "null"
+                        elem is JsonPrimitive && elem.contentOrNull.isNullOrBlank() -> "empty"
                         elem is JsonObject -> "object"
                         elem is JsonArray -> "array"
                         else -> "blank"
@@ -352,12 +352,10 @@ class SeedrClient(
             obj["result"] as? JsonObject
         )
         for (candidate in candidates) {
-            val accessElem = candidate["access_token"] as? kotlinx.serialization.json.JsonPrimitive
-                ?: candidate["token"] as? kotlinx.serialization.json.JsonPrimitive
-            val access = accessElem?.contentOrNull?.takeIf { it.isNotBlank() }
+            val access = candidate["access_token"].asStringSafe()?.takeIf { it.isNotBlank() }
+                ?: candidate["token"].asStringSafe()?.takeIf { it.isNotBlank() }
             if (access != null) {
-                val refresh = (candidate["refresh_token"] as? kotlinx.serialization.json.JsonPrimitive)
-                    ?.contentOrNull.orEmpty()
+                val refresh = candidate["refresh_token"].asStringSafe().orEmpty()
                 return access to refresh
             }
         }
@@ -366,77 +364,77 @@ class SeedrClient(
 
     internal fun parseAddResult(body: String): SeedrAddResult {
         val obj = json.parseToJsonElement(body).jsonObject
-        val resultVal = (obj["result"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-        val ok = (obj["result"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull == true ||
+        val resultVal = obj["result"].asStringSafe()
+        val ok = obj["result"].asBoolSafe() == true ||
             resultVal.equals("true", ignoreCase = true) ||
             resultVal.equals("success", ignoreCase = true) ||
-            (obj["code"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull == 200 ||
-            obj["user_torrent_id"] != null
+            obj["code"].asIntSafe() == 200 ||
+            (obj["user_torrent_id"] != null && obj["user_torrent_id"] !is JsonNull)
         val error = if (!ok) {
-            (obj["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                ?: (obj["reason_phrase"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            obj["error"].asStringSafe()
+                ?: obj["reason_phrase"].asStringSafe()
                 ?: resultVal?.takeIf { !it.equals("false", ignoreCase = true) }
                 ?: "Seedr rejected the torrent"
         } else {
             null
         }
         return SeedrAddResult(
-            torrentId = (obj["user_torrent_id"] as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull,
-            title = (obj["title"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty(),
-            infoHash = (obj["torrent_hash"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.lowercase(),
+            torrentId = obj["user_torrent_id"].asLongSafe(),
+            title = obj["title"].asStringSafe().orEmpty(),
+            infoHash = obj["torrent_hash"].asStringSafe()?.lowercase(),
             error = error
         )
     }
 
     internal fun parseFolderContents(body: String, fallbackFolderId: Long = 0L): SeedrFolderContents {
         val obj = json.parseToJsonElement(body).jsonObject
-        val errorMsg = obj["error"]?.jsonPrimitive?.contentOrNull
+        val errorMsg = obj["error"].asStringSafe()
         if (!errorMsg.isNullOrBlank()) {
             if (errorMsg.contains("expired", ignoreCase = true) || errorMsg.contains("token", ignoreCase = true)) {
                 throw SeedrAuthExpiredException("Seedr session expired. Reconnect in Settings.")
             }
             throw IOException("Seedr error: $errorMsg")
         }
-        val folderId = obj["folder_id"]?.jsonPrimitive?.longOrNull ?: fallbackFolderId
-        val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val spaceMax = obj["space_max"]?.jsonPrimitive?.longOrNull ?: SEEDR_FREE_LIMIT_BYTES
-        val spaceUsed = obj["space_used"]?.jsonPrimitive?.longOrNull ?: 0L
+        val folderId = obj["folder_id"].asLongSafe() ?: fallbackFolderId
+        val name = obj["name"].asStringSafe().orEmpty()
+        val spaceMax = obj["space_max"].asLongSafe() ?: SEEDR_FREE_LIMIT_BYTES
+        val spaceUsed = obj["space_used"].asLongSafe() ?: 0L
 
         val torrents = (obj["torrents"] as? JsonArray).orEmpty().mapNotNull { elem ->
             val t = elem as? JsonObject ?: return@mapNotNull null
-            val id = t["id"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            val id = t["id"].asLongSafe() ?: return@mapNotNull null
             SeedrTorrentItem(
                 id = id,
-                name = t["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                sizeBytes = t["size"]?.jsonPrimitive?.longOrNull ?: 0L,
-                progressPercent = t["progress"]?.asDoubleSafe() ?: 0.0,
-                hash = t["hash"]?.jsonPrimitive?.contentOrNull?.lowercase(),
-                warnings = t["warnings"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                name = t["name"].asStringSafe().orEmpty(),
+                sizeBytes = t["size"].asLongSafe() ?: 0L,
+                progressPercent = t["progress"].asDoubleSafe() ?: 0.0,
+                hash = t["hash"].asStringSafe()?.lowercase(),
+                warnings = t["warnings"].asWarningsText()
             )
         }
 
         val folders = (obj["folders"] as? JsonArray).orEmpty().mapNotNull { elem ->
             val f = elem as? JsonObject ?: return@mapNotNull null
-            val id = f["id"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            val id = f["id"].asLongSafe() ?: return@mapNotNull null
             SeedrFolderItem(
                 id = id,
-                name = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                sizeBytes = f["size"]?.jsonPrimitive?.longOrNull ?: 0L
+                name = f["name"].asStringSafe().orEmpty(),
+                sizeBytes = f["size"].asLongSafe() ?: 0L
             )
         }
 
         val files = (obj["files"] as? JsonArray).orEmpty().mapNotNull { elem ->
             val f = elem as? JsonObject ?: return@mapNotNull null
-            val id = f["folder_file_id"]?.jsonPrimitive?.longOrNull
-                ?: f["file_id"]?.jsonPrimitive?.longOrNull
+            val id = f["folder_file_id"].asLongSafe()
+                ?: f["file_id"].asLongSafe()
                 ?: return@mapNotNull null
-            val fileName = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val fileName = f["name"].asStringSafe().orEmpty()
             SeedrFileItem(
                 id = id,
                 folderId = folderId,
                 name = fileName,
                 relativePath = fileName,
-                sizeBytes = f["size"]?.jsonPrimitive?.longOrNull ?: 0L
+                sizeBytes = f["size"].asLongSafe() ?: 0L
             )
         }
 
@@ -451,8 +449,26 @@ class SeedrClient(
         )
     }
 
-    private fun JsonElement.asDoubleSafe(): Double? =
-        runCatching { jsonPrimitive.doubleOrNull ?: jsonPrimitive.contentOrNull?.toDoubleOrNull() }.getOrNull()
+    private fun JsonElement?.asStringSafe(): String? =
+        (this as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonElement?.asLongSafe(): Long? =
+        (this as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+
+    private fun JsonElement?.asIntSafe(): Int? =
+        (this as? JsonPrimitive)?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }
+
+    private fun JsonElement?.asBoolSafe(): Boolean? =
+        (this as? JsonPrimitive)?.booleanOrNull
+
+    private fun JsonElement?.asDoubleSafe(): Double? =
+        (this as? JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
+
+    private fun JsonElement?.asWarningsText(): String = when (this) {
+        is JsonPrimitive -> contentOrNull.orEmpty()
+        is JsonArray -> mapNotNull { it.asStringSafe()?.takeIf { s -> s.isNotBlank() } }.joinToString("; ")
+        else -> ""
+    }
 
     private fun execute(request: Request, useAuthClient: Boolean = false): Pair<Int, String> {
         rawExecutor?.let { return it(request) }
@@ -467,9 +483,9 @@ class SeedrClient(
         if (trimmed.isBlank()) return ""
         val parsed = runCatching {
             val obj = json.parseToJsonElement(trimmed).jsonObject
-            (obj["error_description"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                ?: (obj["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                ?: (obj["reason_phrase"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            obj["error_description"].asStringSafe()
+                ?: obj["error"].asStringSafe()
+                ?: obj["reason_phrase"].asStringSafe()
         }.getOrNull()
         val detail = (parsed ?: trimmed.replace(Regex("\\s+"), " ")).take(120).trim()
         return if (detail.isNotBlank()) ": $detail" else ""

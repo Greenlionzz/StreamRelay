@@ -175,6 +175,28 @@ class SeedrClientTest {
         assertEquals(45.5, root.torrents.first().progressPercent, 0.01)
         assertEquals(12L, root.folders.first().id)
         assertEquals(55L, root.files.first().id)
+
+        val arrayWarningsJson = """
+            {
+              "folder_id": "0",
+              "name": "root",
+              "space_max": "2147483648",
+              "space_used": "123",
+              "error": {},
+              "torrents": [
+                {"id": "8", "name": "Book A", "size": "500", "progress": 12.5, "hash": "CCDD", "warnings": []},
+                {"id": 9, "name": "Book B", "size": 600, "progress": "99", "hash": "EEFF", "warnings": ["slow", "low seeders"]}
+              ],
+              "folders": [],
+              "files": []
+            }
+        """.trimIndent()
+        val parsed = client.parseFolderContents(arrayWarningsJson)
+        assertEquals(2, parsed.torrents.size)
+        assertEquals("", parsed.torrents[0].warnings)
+        assertEquals("slow; low seeders", parsed.torrents[1].warnings)
+        assertEquals(500L, parsed.torrents[0].sizeBytes)
+        assertEquals(123L, parsed.spaceUsedBytes)
     }
 
     @Test
