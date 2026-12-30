@@ -162,7 +162,7 @@ class MainViewModel(
             telegramClient.authState.collect { state ->
                 if (state is TelegramAuthState.Ready) {
                     refreshChannels()
-                    gistSyncManager.scheduleAutoSync(delayMs = 1_500L)
+                    gistSyncManager.scheduleAutoSync(delayMs = 300L)
                 }
             }
         }
@@ -353,11 +353,16 @@ class MainViewModel(
     }
 
     fun saveGistSettings(token: String, gistId: String, autoSync: Boolean) = viewModelScope.launch {
+        val cleanToken = token.trim()
+        val normalizedId = GistSyncManager.normalizeGistId(gistId)
         appPreferences.saveGistSettings(
-            token = token,
-            gistId = GistSyncManager.normalizeGistId(gistId),
+            token = cleanToken,
+            gistId = normalizedId,
             autoSync = autoSync
         )
+        if (autoSync && cleanToken.isNotBlank()) {
+            gistSyncManager.scheduleAutoSync(delayMs = 500L)
+        }
     }
 
     fun syncGistNow(token: String? = null, gistId: String? = null, autoSync: Boolean? = null) {

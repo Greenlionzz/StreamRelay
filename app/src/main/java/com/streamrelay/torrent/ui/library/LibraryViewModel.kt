@@ -191,18 +191,23 @@ class LibraryViewModel(
             syncing.value = true
             runCatching {
                 val res = channelLibrarySync.syncChannel(chatId, fetchMissingCovers = false)
+                var gistError: String? = null
                 val gistPulled = if (prefs.hasGistSync) {
-                    runCatching { gistSyncManager.syncNow().pulledCount }.getOrDefault(0)
+                    runCatching { gistSyncManager.syncNow().pulledCount }
+                        .onFailure { gistError = it.message ?: "Gist sync failed" }
+                        .getOrDefault(0)
                 } else {
                     0
                 }
                 val enriched = runCatching { channelLibrarySync.enrichMissingCovers() }.getOrDefault(0)
-                Triple(res, gistPulled, enriched)
-            }.onSuccess { (res, gistPulled, enriched) ->
+                Triple(res, gistPulled to gistError, enriched)
+            }.onSuccess { (res, gistOutcome, enriched) ->
+                val (gistPulled, gistError) = gistOutcome
                 message.value = buildString {
                     append("Synced: ${res.discoveredBooks} new, ${res.updatedBooks} updated")
                     if (gistPulled > 0) append(" · $gistPulled progress")
                     if (enriched > 0) append(" · $enriched covers")
+                    if (!gistError.isNullOrBlank()) append(" · Gist error: $gistError")
                 }
             }.onFailure { err ->
                 message.value = "Sync failed: ${err.message ?: "unknown error"}"

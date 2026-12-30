@@ -95,6 +95,26 @@ class PlayerController(
                 }
             }
         }
+        gistSyncManager?.let { syncMgr ->
+            scope.launch {
+                syncMgr.remoteProgressUpdates.collect { update ->
+                    val mc = controller ?: return@collect
+                    val activeBookId = _state.value.currentBookId ?: return@collect
+                    if (activeBookId != update.bookId) return@collect
+                    if (mc.isPlaying || mc.playbackState == Player.STATE_BUFFERING) return@collect
+                    if (mc.mediaItemCount == 0) return@collect
+                    val targetIdx = update.trackIndex.coerceIn(0, mc.mediaItemCount - 1)
+                    val targetPos = update.positionMs.coerceAtLeast(0L)
+                    if (targetIdx != mc.currentMediaItemIndex || kotlin.math.abs(targetPos - mc.currentPosition) > 1_500L) {
+                        mc.seekTo(targetIdx, targetPos)
+                    }
+                    if (update.playbackSpeed > 0f && update.playbackSpeed != mc.playbackParameters.speed) {
+                        mc.setPlaybackSpeed(update.playbackSpeed.coerceIn(0.75f, 2.5f))
+                    }
+                    syncFromController(mc)
+                }
+            }
+        }
     }
 
     private fun connect() {
@@ -191,7 +211,6 @@ class PlayerController(
     fun togglePlayPause() = withController { mc ->
         if (mc.isPlaying) {
             mc.pause()
-            gistSyncManager?.scheduleAutoSync()
         } else {
             mc.play()
         }
@@ -199,7 +218,6 @@ class PlayerController(
 
     fun pause() = withController { mc ->
         mc.pause()
-        gistSyncManager?.scheduleAutoSync()
     }
 
     /** Pauses playback (so progress persists), stops streaming, clears the queue, and dismisses the mini player. */
@@ -210,7 +228,7 @@ class PlayerController(
         sleepEndMs = 0L
         sleepAtTrackEnd = false
         syncFromController(mc)
-        gistSyncManager?.scheduleAutoSync(delayMs = 1_500L)
+        gistSyncManager?.scheduleAutoSync(delayMs = 2_000L)
         _state.update {
             it.copy(
                 currentBookId = null,
@@ -258,6 +276,7 @@ class PlayerController(
         if (bookId != null) {
             scope.launch(Dispatchers.IO) {
                 audiobookDao.updateSpeed(bookId, clamped)
+                gistSyncManager?.scheduleAutoSync(delayMs = 1_500L)
             }
         }
     }

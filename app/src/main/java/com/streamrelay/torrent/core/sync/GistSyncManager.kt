@@ -1,5 +1,6 @@
 package com.streamrelay.torrent.core.sync
 
+import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.AudiobookDao
 import com.streamrelay.torrent.data.local.AudiobookEntity
@@ -14,6 +15,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -24,12 +28,10 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
@@ -122,6 +124,13 @@ data class GistSyncResult(
     val bookmarksPulled: Int
 )
 
+data class RemoteProgressUpdate(
+    val bookId: String,
+    val trackIndex: Int,
+    val positionMs: Long,
+    val playbackSpeed: Float
+)
+
 /**
  * Pure, unit-testable merge logic for cross-device Continue Listening + cover metadata sync.
  * Uses last-write-wins per book for playback state, union-fill for missing cover/author metadata,
@@ -202,7 +211,14 @@ object GistSyncMerge {
         val remoteByKey = mutableMapOf<String, SyncedBookProgress>()
         val remoteByTitle = mutableMapOf<String, MutableList<SyncedBookProgress>>()
         for (item in remoteItems) {
-            for (k in keysFor(item)) remoteByKey.putIfAbsent(k, item)
+            for (k in keysFor(item)) {
+                val existing = remoteByKey[k]
+                if (existing == null || item.updatedAt > existing.updatedAt ||
+                    (item.updatedAt == existing.updatedAt && item.positionMs > existing.positionMs)
+                ) {
+                    remoteByKey[k] = item
+                }
+            }
             if (item.title.isNotBlank()) {
                 remoteByTitle.getOrPut(normalizedTitleOnly(item.title)) { mutableListOf() }.add(item)
             }
@@ -220,8 +236,9 @@ object GistSyncMerge {
             for (k in lKeys) localBookByKey.putIfAbsent(k, book)
 
             val localSynced = toSynced(book)
-            // First try strict keys (infoHash / taskId / exact title+author), then unique title-only if local lacks author.
-            val matchedRemote = lKeys.firstNotNullOfOrNull { remoteByKey[it] }
+            // First try strict keys (infoHash / taskId / exact title+author), picking the freshest match.
+            val matchedRemote = lKeys.mapNotNull { remoteByKey[it] }
+                .maxWithOrNull(compareBy<SyncedBookProgress> { it.updatedAt }.thenBy { it.positionMs })
                 ?: if (book.author.isBlank() && book.title.isNotBlank()) {
                     remoteByTitle[normalizedTitleOnly(book.title)]?.singleOrNull()
                 } else {
@@ -339,8 +356,12 @@ object GistSyncMerge {
                         // Roughly equal timestamps — keep whichever has further position if same track.
                         val pickRemote = matchedRemote.positionMs > localSynced.positionMs &&
                             matchedRemote.currentTrackIndex == localSynced.currentTrackIndex
+                        val pushLocal = localSynced.positionMs > matchedRemote.positionMs &&
+                            localSynced.currentTrackIndex == matchedRemote.currentTrackIndex
                         if (pickRemote) {
                             localUpdates.add(book to matchedRemote)
+                        } else if (pushLocal) {
+                            shouldPush = true
                         }
                         val base = if (pickRemote) matchedRemote else localSynced
                         mergedItems.add(
@@ -540,6 +561,9 @@ class GistSyncManager(
     @Volatile
     private var lastAutoSyncAttemptMs = 0L
 
+    private val _remoteProgressUpdates = MutableSharedFlow<RemoteProgressUpdate>(extraBufferCapacity = 32)
+    val remoteProgressUpdates: SharedFlow<RemoteProgressUpdate> = _remoteProgressUpdates.asSharedFlow()
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -548,12 +572,13 @@ class GistSyncManager(
 
     private val json = Json {
         ignoreUnknownKeys = true
+        coerceInputValues = true
         prettyPrint = true
         encodeDefaults = true
     }
 
-    /** Debounced non-blocking auto-sync triggered on playback pause, shelf/bookmark edit, or startup. */
-    fun scheduleAutoSync(delayMs: Long = 2_500L) {
+    /** Debounced non-blocking auto-sync triggered on playback pause, seek, shelf/bookmark edit, or startup. */
+    fun scheduleAutoSync(delayMs: Long = 2_000L) {
         autoSyncJob?.cancel()
         autoSyncJob = scope.launch {
             delay(delayMs)
@@ -565,10 +590,10 @@ class GistSyncManager(
     }
 
     /** Pulls latest progress when the app returns to foreground, rate-limited to avoid API spam. */
-    fun scheduleForegroundSync(minIntervalMs: Long = 20_000L) {
+    fun scheduleForegroundSync(minIntervalMs: Long = 5_000L) {
         val now = System.currentTimeMillis()
         if (now - lastAutoSyncAttemptMs < minIntervalMs) return
-        scheduleAutoSync(delayMs = 600L)
+        scheduleAutoSync(delayMs = 300L)
     }
 
     suspend fun syncNow(): GistSyncResult = mutex.withLock {
@@ -617,9 +642,18 @@ class GistSyncManager(
                     lastPlayedAt = winner.updatedAt,
                     shelf = winner.shelf
                 )
+                val targetSpeed = if (winner.playbackSpeed > 0f) winner.playbackSpeed else book.playbackSpeed
                 if (winner.playbackSpeed > 0f && winner.playbackSpeed != book.playbackSpeed) {
                     audiobookDao.updateSpeed(book.id, winner.playbackSpeed)
                 }
+                _remoteProgressUpdates.tryEmit(
+                    RemoteProgressUpdate(
+                        bookId = book.id,
+                        trackIndex = winner.currentTrackIndex,
+                        positionMs = winner.positionMs,
+                        playbackSpeed = targetSpeed
+                    )
+                )
             }
             // Apply missing cover/author/narrator/series/chapters metadata from remote (preserves exact tablet metadata).
             for (meta in outcome.metadataUpdates) {
@@ -686,6 +720,7 @@ class GistSyncManager(
                 }
             }
             appPreferences.recordGistSyncResult(System.currentTimeMillis(), status)
+            CrashLogger.info(TAG, "Gist $status (id=$finalGistId)")
             GistSyncResult(
                 gistId = finalGistId,
                 pulledCount = outcome.localUpdates.size,
@@ -694,70 +729,77 @@ class GistSyncManager(
             )
         } catch (err: Exception) {
             val msg = err.message ?: "Sync failed"
-            appPreferences.recordGistSyncResult(System.currentTimeMillis(), "Error: ${msg.take(80)}")
+            CrashLogger.error(TAG, "Gist sync failed: $msg", err)
+            appPreferences.recordGistSyncResult(System.currentTimeMillis(), "Error: ${msg.take(90)}")
             throw err
         }
     }
 
     private suspend fun findExistingSyncGist(token: String): String? =
         withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url("$API_BASE/gists?per_page=100")
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
+            val req = githubRequestBuilder("$API_BASE/gists?per_page=100", token)
+                .header("Cache-Control", "no-cache")
                 .get()
                 .build()
-            runCatching {
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty()
-                    val arr: JsonArray = json.parseToJsonElement(body).jsonArray
-                    arr.mapNotNull { it as? JsonObject }
-                        .filter { obj -> obj["files"]?.jsonObject?.containsKey(GIST_FILENAME) == true }
-                        .maxByOrNull { obj -> obj["updated_at"]?.jsonPrimitive?.contentOrNull.orEmpty() }
-                        ?.get("id")?.jsonPrimitive?.contentOrNull
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw mapHttpError(resp.code, "list", body)
                 }
-            }.getOrNull()
+                val arr = runCatching { json.parseToJsonElement(body) as? JsonArray }.getOrNull()
+                    ?: return@use null
+                arr.mapNotNull { it as? JsonObject }
+                    .filter { obj ->
+                        val files = obj["files"] as? JsonObject
+                        files?.containsKey(GIST_FILENAME) == true
+                    }
+                    .maxByOrNull { obj ->
+                        (obj["updated_at"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    }
+                    ?.let { obj -> (obj["id"] as? JsonPrimitive)?.contentOrNull }
+            }
         }
 
     private suspend fun fetchGistPayload(token: String, gistId: String): GistSyncPayload? =
         withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url("$API_BASE/gists/$gistId")
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
+            val req = githubRequestBuilder("$API_BASE/gists/$gistId", token)
+                .header("Cache-Control", "no-cache")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw mapHttpError(resp.code, "fetch")
                 val body = resp.body?.string().orEmpty()
-                val root = json.parseToJsonElement(body).jsonObject
-                val files = root["files"]?.jsonObject ?: return@withContext null
-                val fileObj = (files[GIST_FILENAME] ?: files.values.firstOrNull())?.jsonObject
+                if (!resp.isSuccessful) throw mapHttpError(resp.code, "fetch", body)
+                val root = json.parseToJsonElement(body) as? JsonObject
+                    ?: throw IOException("Unexpected GitHub Gist response format")
+                val files = root["files"] as? JsonObject ?: return@withContext null
+                val fileObj = (files[GIST_FILENAME] ?: files.values.firstOrNull()) as? JsonObject
                     ?: return@withContext null
-                val truncated = fileObj["truncated"]?.jsonPrimitive?.booleanOrNull == true
+                val truncated = (fileObj["truncated"] as? JsonPrimitive)?.booleanOrNull == true
                 val rawContent = if (truncated) {
-                    val rawUrl = fileObj["raw_url"]?.jsonPrimitive?.contentOrNull
+                    val rawUrl = (fileObj["raw_url"] as? JsonPrimitive)?.contentOrNull
                     if (!rawUrl.isNullOrBlank()) fetchRawGistContent(token, rawUrl) else ""
                 } else {
-                    fileObj["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    (fileObj["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 }
                 if (rawContent.isBlank()) return@withContext null
-                runCatching { json.decodeFromString<GistSyncPayload>(rawContent) }.getOrNull()
+                parsePayloadOrThrow(rawContent, json)
             }
         }
 
     private fun fetchRawGistContent(token: String, rawUrl: String): String {
+        val separator = if (rawUrl.contains('?')) '&' else '?'
+        val bustUrl = "$rawUrl${separator}_t=${System.currentTimeMillis()}"
         val req = Request.Builder()
-            .url(rawUrl)
+            .url(bustUrl)
             .header("Authorization", "Bearer $token")
+            .header("User-Agent", USER_AGENT)
+            .header("Cache-Control", "no-cache")
             .get()
             .build()
         return client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw mapHttpError(resp.code, "fetch raw")
-            resp.body?.string().orEmpty()
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw mapHttpError(resp.code, "fetch raw", body)
+            body
         }
     }
 
@@ -772,18 +814,15 @@ class GistSyncManager(
                     }
                 }
             }.toString()
-            val req = Request.Builder()
-                .url("$API_BASE/gists")
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
+            val req = githubRequestBuilder("$API_BASE/gists", token)
                 .post(payload.toRequestBody(JSON_MEDIA))
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw mapHttpError(resp.code, "create")
                 val body = resp.body?.string().orEmpty()
-                val root: JsonObject = json.parseToJsonElement(body).jsonObject
-                root["id"]?.jsonPrimitive?.content
+                if (!resp.isSuccessful) throw mapHttpError(resp.code, "create", body)
+                val root = json.parseToJsonElement(body) as? JsonObject
+                    ?: throw IOException("GitHub returned invalid JSON on create")
+                (root["id"] as? JsonPrimitive)?.contentOrNull
                     ?: throw IOException("GitHub did not return a Gist ID")
             }
         }
@@ -797,30 +836,34 @@ class GistSyncManager(
                     }
                 }
             }.toString()
-            val req = Request.Builder()
-                .url("$API_BASE/gists/$gistId")
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
+            val req = githubRequestBuilder("$API_BASE/gists/$gistId", token)
                 .patch(payload.toRequestBody(JSON_MEDIA))
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw mapHttpError(resp.code, "update")
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw mapHttpError(resp.code, "update", body)
             }
         }
 
-    private fun mapHttpError(code: Int, action: String): IOException = when (code) {
-        401 -> IOException("Invalid GitHub token (401)")
-        403 -> IOException("GitHub token lacks 'gist' scope or rate limited (403)")
-        404 -> IOException("Gist not found (404) — check Gist ID or clear it to create a new one")
-        else -> IOException("GitHub Gist $action failed (HTTP $code)")
-    }
+    private fun githubRequestBuilder(url: String, token: String): Request.Builder =
+        Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", USER_AGENT)
 
     companion object {
+        private const val TAG = "GistSyncManager"
+        private const val USER_AGENT = "StreamRelay-Android"
         const val GIST_FILENAME = "streamrelay-progress.json"
         private const val API_BASE = "https://api.github.com"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val GIST_ID_IN_URL = Regex("""gist\.github\.com/(?:[^/]+/)?([a-fA-F0-9]{16,40})""")
+        private val safeJson = Json {
+            ignoreUnknownKeys = true
+            coerceInputValues = true
+        }
 
         /** Accepts either a bare Gist ID or a full `https://gist.github.com/.../<id>` URL. */
         fun normalizeGistId(raw: String): String {
@@ -828,6 +871,32 @@ class GistSyncManager(
             if (trimmed.isEmpty()) return ""
             GIST_ID_IN_URL.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
             return trimmed.substringAfterLast('/').substringBefore('?').substringBefore('#')
+        }
+
+        internal fun parsePayloadOrThrow(
+            rawContent: String,
+            decoder: Json = safeJson
+        ): GistSyncPayload {
+            return try {
+                decoder.decodeFromString<GistSyncPayload>(rawContent)
+            } catch (err: Exception) {
+                throw IOException("Failed to parse Gist sync JSON (remote preserved): ${err.message ?: "invalid format"}", err)
+            }
+        }
+
+        internal fun mapHttpError(code: Int, action: String, responseBody: String = ""): IOException {
+            val apiMsg = runCatching {
+                val obj = safeJson.parseToJsonElement(responseBody) as? JsonObject
+                (obj?.get("message") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            val detail = apiMsg?.let { ": $it" }.orEmpty()
+            return when (code) {
+                401 -> IOException("Invalid or expired GitHub token (401)$detail")
+                403 -> IOException("GitHub token lacks 'gist' write scope or rate limited (403)$detail")
+                404 -> IOException("Gist not found (404) — check Gist ID or clear it to auto-find/create$detail")
+                422 -> IOException("GitHub rejected Gist $action (422)$detail")
+                else -> IOException("GitHub Gist $action failed (HTTP $code)$detail")
+            }
         }
     }
 }

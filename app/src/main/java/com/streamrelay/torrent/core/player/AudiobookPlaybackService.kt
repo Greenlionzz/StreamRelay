@@ -26,6 +26,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.streamrelay.torrent.core.library.LibraryOrganizer
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.stats.StatsCalculator
+import com.streamrelay.torrent.core.sync.GistSyncManager
 import com.streamrelay.torrent.core.telegram.TelegramClient
 import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.AudiobookDao
@@ -66,6 +67,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
     private val listeningSessionDao: ListeningSessionDao by inject()
     private val rssDao: RssDao by inject()
     private val appPreferences: AppPreferences by inject()
+    private val gistSyncManager: GistSyncManager by inject()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var player: ExoPlayer? = null
@@ -98,6 +100,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
     private var lastPlayTickMs: Long = 0L
     private var lastKnownPositionMs: Long = 0L
     private var lastKnownTrackIndex: Int = -1
+    private var lastPeriodicGistSyncMs: Long = 0L
 
     private val trackCache = mutableMapOf<String, List<AudioTrack>>()
 
@@ -170,7 +173,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
                 } else {
                     accumulateStatsTick(exoPlayer)
                     flushListeningStats()
-                    persistCurrentPosition()
+                    persistCurrentPosition(triggerGistSync = true)
                 }
             }
 
@@ -188,6 +191,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
                             "Seeked from ${ChapterCodec.formatMs(oldPosition.positionMs)}"
                         )
                     }
+                    persistCurrentPosition(triggerGistSync = true)
                 }
                 lastKnownPositionMs = newPosition.positionMs
                 lastKnownTrackIndex = newPosition.mediaItemIndex
@@ -208,7 +212,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     logEvent(exoPlayer, ListenEventEntity.TYPE_CHAPTER_CHANGE, "Next track")
                 }
-                persistCurrentPosition()
+                persistCurrentPosition(triggerGistSync = true)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -222,7 +226,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
                     val podcastId = currentItem?.mediaMetadata?.extras?.getString(EXTRA_PODCAST_ITEM_ID)
                     val bookId = currentItem?.mediaMetadata?.extras?.getString(EXTRA_BOOK_ID)
                     logEvent(exoPlayer, ListenEventEntity.TYPE_FINISHED, "Finished")
-                    persistCurrentPosition(markFinished = true)
+                    persistCurrentPosition(markFinished = true, triggerGistSync = true)
                     serviceScope.launch(Dispatchers.IO) { telegramFactory?.cancelActiveDownload() }
                     if (podcastId == null && bookId != null) {
                         serviceScope.launch { advanceQueueOrSeriesAfterEnd(bookId) }
@@ -280,7 +284,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         player?.let { accumulateStatsTick(it) }
         flushListeningStats()
-        persistCurrentPosition()
+        persistCurrentPosition(triggerGistSync = true, useDetachedScope = true)
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         runCatching { loudnessEnhancer?.release() }
@@ -332,7 +336,10 @@ class AudiobookPlaybackService : MediaLibraryService() {
                 checkChapterSleepBoundary(p)
                 tickCount++
                 if (tickCount % PERSIST_EVERY_N_TICKS == 0) {
-                    persistCurrentPosition()
+                    val now = System.currentTimeMillis()
+                    val shouldPush = now - lastPeriodicGistSyncMs >= PERIODIC_GIST_SYNC_INTERVAL_MS
+                    if (shouldPush) lastPeriodicGistSyncMs = now
+                    persistCurrentPosition(triggerGistSync = shouldPush)
                 }
                 if (tickCount % STATS_FLUSH_EVERY_N_TICKS == 0) {
                     flushListeningStats()
@@ -436,7 +443,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
         }
         clearSleepState()
         logEvent(p, ListenEventEntity.TYPE_SLEEP_PAUSE, "$reason (rewound ${sleepRewindSeconds}s)")
-        persistCurrentPosition()
+        persistCurrentPosition(triggerGistSync = true)
         CrashLogger.info(TAG, "Sleep timer paused: $reason")
     }
 
@@ -521,7 +528,11 @@ class AudiobookPlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun persistCurrentPosition(markFinished: Boolean = false) {
+    private fun persistCurrentPosition(
+        markFinished: Boolean = false,
+        triggerGistSync: Boolean = false,
+        useDetachedScope: Boolean = false
+    ) {
         val p = player ?: return
         val item = p.currentMediaItem ?: return
         val extras = item.mediaMetadata.extras ?: return
@@ -530,7 +541,8 @@ class AudiobookPlaybackService : MediaLibraryService() {
         val podcastId = extras.getString(EXTRA_PODCAST_ITEM_ID)
         if (podcastId != null) {
             val played = markFinished || (dur > 0L && pos >= (dur * 0.96).toLong())
-            serviceScope.launch(Dispatchers.IO) {
+            val writeScope = if (useDetachedScope) CoroutineScope(Dispatchers.IO) else serviceScope
+            writeScope.launch(Dispatchers.IO) {
                 runCatching { rssDao.updateEpisodeProgress(podcastId, if (played && dur > 0L) dur else pos, dur, played) }
             }
             return
@@ -542,8 +554,9 @@ class AudiobookPlaybackService : MediaLibraryService() {
         val finished = markFinished || (isLastTrack && dur > 0L && pos >= (dur * 0.98).toLong())
         val shelf = if (finished) AudiobookEntity.SHELF_FINISHED else AudiobookEntity.SHELF_NOW_PLAYING
         val now = System.currentTimeMillis()
+        val writeScope = if (useDetachedScope) CoroutineScope(Dispatchers.IO) else serviceScope
 
-        serviceScope.launch(Dispatchers.IO) {
+        writeScope.launch(Dispatchers.IO) {
             runCatching {
                 audiobookDao.updateProgress(
                     id = bookId,
@@ -553,6 +566,9 @@ class AudiobookPlaybackService : MediaLibraryService() {
                     lastPlayedAt = now,
                     shelf = shelf
                 )
+            }
+            if (triggerGistSync) {
+                gistSyncManager.scheduleAutoSync(delayMs = if (useDetachedScope) 500L else 1_500L)
             }
         }
     }
@@ -886,6 +902,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
         private const val TICK_INTERVAL_MS = 1_000L
         private const val PERSIST_EVERY_N_TICKS = 5
         private const val STATS_FLUSH_EVERY_N_TICKS = 30
+        private const val PERIODIC_GIST_SYNC_INTERVAL_MS = 60_000L
         private const val SEEK_LOG_THRESHOLD_MS = 10_000L
         private const val SLEEP_FADE_OUT_MS = 10_000L
         private const val VOLUME_BOOST_GAIN_MB = 600 // +6 dB gentle speech boost

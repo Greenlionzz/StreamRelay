@@ -300,4 +300,66 @@ class GistSyncMergeTest {
         assertEquals(1800L, mergedMap["2026-12-29"]?.secondsListened)
         assertEquals(1200L, mergedMap["2026-12-28"]?.secondsListened)
     }
+
+    @Test
+    fun `prefers freshest remote entry on duplicate keys and pushes local ahead on equal timestamp`() {
+        val local = book(id = "b1", title = "Dune", infoHash = "aabbcc", positionMs = 500_000L, lastPlayedAt = 20_000L)
+        val remote = GistSyncPayload(
+            updatedAt = 25_000L,
+            items = listOf(
+                SyncedBookProgress(
+                    matchKey = "ih:aabbcc",
+                    infoHash = "aabbcc",
+                    title = "Dune",
+                    shelf = AudiobookEntity.SHELF_NOW_PLAYING,
+                    positionMs = 100_000L,
+                    updatedAt = 10_000L
+                ),
+                SyncedBookProgress(
+                    matchKey = "tk:older-task",
+                    infoHash = "aabbcc",
+                    title = "Dune",
+                    shelf = AudiobookEntity.SHELF_NOW_PLAYING,
+                    positionMs = 400_000L,
+                    updatedAt = 20_000L
+                )
+            )
+        )
+
+        val outcome = GistSyncMerge.merge(listOf(local), emptyList(), remote, nowMs = 30_000L)
+        assertTrue(outcome.shouldPushRemote)
+        assertTrue(outcome.localUpdates.isEmpty())
+    }
+
+    @Test
+    fun `tolerates null optional fields in older gist json and throws on corrupt json`() {
+        val legacyJson = """
+            {
+              "version": 1,
+              "updatedAt": 1000,
+              "items": [{
+                "matchKey": "ih:abc",
+                "title": "Dune",
+                "author": null,
+                "narrator": null,
+                "chaptersJson": null,
+                "shelf": "NOW_PLAYING",
+                "positionMs": 12345,
+                "playbackSpeed": null,
+                "updatedAt": 1000
+              }]
+            }
+        """.trimIndent()
+        val parsed = GistSyncManager.parsePayloadOrThrow(legacyJson)
+        assertEquals(1, parsed.items.size)
+        assertEquals("", parsed.items.first().author)
+        assertEquals("[]", parsed.items.first().chaptersJson)
+        assertEquals(1.0f, parsed.items.first().playbackSpeed, 0.001f)
+
+        val threw = runCatching { GistSyncManager.parsePayloadOrThrow("{not-valid-json") }.exceptionOrNull()
+        assertTrue(threw != null && threw.message!!.contains("remote preserved"))
+
+        val err = GistSyncManager.mapHttpError(403, "update", """{"message":"Resource not accessible by personal access token"}""")
+        assertTrue(err.message!!.contains("Resource not accessible by personal access token"))
+    }
 }

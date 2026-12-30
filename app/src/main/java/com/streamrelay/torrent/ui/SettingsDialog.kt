@@ -476,6 +476,14 @@ fun SettingsDialog(
                         placeholder = "Gist ID or URL (auto-finds existing)",
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (prefs.gistId.isNotBlank()) {
+                        Text(
+                            text = "Active Gist ID: ${prefs.gistId}",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = RelayColors.Amber,
+                            maxLines = 1
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
