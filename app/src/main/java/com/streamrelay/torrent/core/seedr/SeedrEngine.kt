@@ -252,7 +252,7 @@ class SeedrEngine(
                     targetTitle = folder.name.ifBlank { targetTitle }
                     val allFiles = seedrClient.collectFilesRecursive(token, folder.id)
                     if (allFiles.isNotEmpty()) {
-                        resolvedFiles = pickAudioOrAll(allFiles)
+                        resolvedFiles = filterSelectedOrAudio(allFiles, task.request.selectedFilePaths)
                         break
                     }
                 }
@@ -476,15 +476,53 @@ class SeedrEngine(
         ): String? {
             if (sizeBytes <= 0L) return null
             if (spaceMaxBytes <= SEEDR_FREE_LIMIT_BYTES && sizeBytes > SEEDR_FREE_LIMIT_BYTES) {
-                return "File is larger than Seedr free tier's 2 GB limit. Use Direct P2P instead."
+                return "Full torrent is larger than Seedr free tier's 2 GB limit. Seedr fetches the whole torrent before filtering — use Direct P2P to download only selected folders."
             }
             val available = (spaceMaxBytes - spaceUsedBytes).coerceAtLeast(0L)
             if (sizeBytes > available) {
                 val needMb = sizeBytes / (1024L * 1024L)
                 val availMb = available / (1024L * 1024L)
-                return "Not enough Seedr space ($availMb MB free, need $needMb MB). Use Direct P2P or free space on seedr.cc."
+                return "Not enough Seedr space ($availMb MB free, need $needMb MB for full torrent). Use Direct P2P or free space on seedr.cc."
             }
             return null
+        }
+
+        internal fun filterSelectedOrAudio(
+            files: List<SeedrFileItem>,
+            selectedPaths: Set<String>
+        ): List<SeedrFileItem> {
+            if (selectedPaths.isEmpty()) return pickAudioOrAll(files)
+            val normSelected = selectedPaths
+                .map { it.replace('\\', '/').trim('/').lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            if (normSelected.isEmpty()) return pickAudioOrAll(files)
+
+            val selectedSuffixes = normSelected.mapNotNull { path ->
+                val idx = path.indexOf('/')
+                if (idx >= 0 && idx < path.lastIndex) path.substring(idx + 1) else null
+            }.toSet()
+            val selectedNames = normSelected.map { it.substringAfterLast('/') }.toSet()
+
+            val exact = files.filter { item ->
+                val rel = item.relativePath.ifBlank { item.name }.replace('\\', '/').trim('/').lowercase()
+                rel in normSelected
+            }
+            if (exact.isNotEmpty()) return exact.sortedBy { it.relativePath.lowercase() }
+
+            // Seedr often strips or wraps the top-level torrent folder name.
+            val suffix = files.filter { item ->
+                val rel = item.relativePath.ifBlank { item.name }.replace('\\', '/').trim('/').lowercase()
+                val stripped = rel.indexOf('/').let { if (it >= 0 && it < rel.lastIndex) rel.substring(it + 1) else rel }
+                stripped in selectedSuffixes ||
+                    rel in selectedSuffixes ||
+                    stripped in normSelected ||
+                    normSelected.any { it.endsWith("/$rel") || rel.endsWith("/$it") }
+            }
+            if (suffix.isNotEmpty()) return suffix.sortedBy { it.relativePath.lowercase() }
+
+            val byName = files.filter { item -> item.name.lowercase() in selectedNames }
+            return (byName.ifEmpty { pickAudioOrAll(files) }).sortedBy { it.relativePath.lowercase() }
         }
 
         internal fun pickAudioOrAll(files: List<SeedrFileItem>): List<SeedrFileItem> {

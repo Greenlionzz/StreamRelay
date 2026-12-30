@@ -35,7 +35,8 @@ data class TorrentRequest(
     val sourceUri: String,
     val isTorrentFile: Boolean,
     val saveDir: String,
-    val selectedFileIndices: Set<Int> = emptySet()
+    val selectedFileIndices: Set<Int> = emptySet(),
+    val selectedFilePaths: Set<String> = emptySet()
 )
 
 data class TorrentState(

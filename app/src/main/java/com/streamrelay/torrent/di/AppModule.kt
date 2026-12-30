@@ -44,7 +44,8 @@ val appModule = module {
                 StreamRelayDatabase.MIGRATION_1_2,
                 StreamRelayDatabase.MIGRATION_2_3,
                 StreamRelayDatabase.MIGRATION_3_4,
-                StreamRelayDatabase.MIGRATION_4_5
+                StreamRelayDatabase.MIGRATION_4_5,
+                StreamRelayDatabase.MIGRATION_5_6
             )
             .build()
     }

@@ -271,12 +271,13 @@ fun StreamRelayAppNav(
             onPickTorrentUri = mainViewModel::copyTorrentToCache,
             onExtractTorrentName = mainViewModel::extractTorrentName,
             onLookupBookCovers = mainViewModel::lookupBookCovers,
+            onInspectTorrentFiles = mainViewModel::inspectTorrentFiles,
             onDismiss = {
                 showAddDialog = false
                 pendingDraft = null
                 mainViewModel.consumePendingSource()
             },
-            onConfirm = { uri, isFile, chatId, threshold, chunkMb, deleteChunks, resolvedDraft, engineType ->
+            onConfirm = { uri, isFile, chatId, threshold, chunkMb, deleteChunks, resolvedDraft, engineType, selectedIndices, selectedPaths ->
                 showAddDialog = false
                 pendingDraft = null
                 mainViewModel.consumePendingSource()
@@ -288,7 +289,9 @@ fun StreamRelayAppNav(
                     chunkSizeMb = chunkMb,
                     deleteChunksAfterUpload = deleteChunks,
                     linkedBook = resolvedDraft,
-                    engineType = engineType
+                    engineType = engineType,
+                    selectedFileIndices = selectedIndices,
+                    selectedFilePaths = selectedPaths
                 )
                 isPlayerExpanded = false
                 currentTab = AppTab.TRANSFERS

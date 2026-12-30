@@ -31,7 +31,8 @@ data class TorrentTaskEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val completedAt: Long? = null,
-    val engineType: String = ENGINE_TORRENT
+    val engineType: String = ENGINE_TORRENT,
+    val selectedFilePaths: String = ""
 ) {
     companion object {
         const val DEFAULT_THRESHOLD_PERCENT = 5

@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ListenEventEntity::class,
         ListeningSessionEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class StreamRelayDatabase : RoomDatabase() {
@@ -201,6 +201,12 @@ abstract class StreamRelayDatabase : RoomDatabase() {
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `torrent_tasks` ADD COLUMN `engineType` TEXT NOT NULL DEFAULT 'TORRENT'")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `torrent_tasks` ADD COLUMN `selectedFilePaths` TEXT NOT NULL DEFAULT ''")
             }
         }
     }

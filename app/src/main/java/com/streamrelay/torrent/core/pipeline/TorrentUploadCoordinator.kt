@@ -139,13 +139,15 @@ class TorrentUploadCoordinator(
             }
 
             try {
+                val selectedPaths = com.streamrelay.torrent.core.torrent.TorrentFileTree.decodePaths(task.selectedFilePaths)
                 torrentEngine.start(
                     TorrentRequest(
                         taskId = task.id,
                         sourceUri = task.sourceUri,
                         isTorrentFile = task.isTorrentFile,
                         saveDir = task.saveDir,
-                        selectedFileIndices = selectedIndices
+                        selectedFileIndices = selectedIndices,
+                        selectedFilePaths = selectedPaths
                     )
                 )
 
@@ -156,7 +158,11 @@ class TorrentUploadCoordinator(
                     checkEarlyExit(task.id, metadataState)?.let { return@coroutineScope it }
                 }
 
-                val effectiveSelection = if (selectedIndices.isEmpty()) {
+                // SeedrEngine already filters and re-indexes files by selectedFilePaths before emitting metadata.
+                val effectiveSelection = if (
+                    selectedIndices.isEmpty() ||
+                    task.engineType == TorrentTaskEntity.ENGINE_SEEDR
+                ) {
                     metadataState.files.map { it.index }.toSet()
                 } else {
                     selectedIndices

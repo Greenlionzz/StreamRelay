@@ -89,9 +89,13 @@ import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.seedr.SEEDR_FREE_LIMIT_BYTES
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
+import com.streamrelay.torrent.core.torrent.TorrentFileInfo
+import com.streamrelay.torrent.core.torrent.TorrentFileTree
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.data.local.ChannelEntity
 import com.streamrelay.torrent.data.local.TorrentTaskEntity
+import com.streamrelay.torrent.ui.components.TorrentFileTreePicker
+import com.streamrelay.torrent.ui.components.formatTorrentSize
 import com.streamrelay.torrent.ui.discover.PendingTransferDraft
 import com.streamrelay.torrent.ui.theme.CoverImage
 import com.streamrelay.torrent.ui.theme.RelayBadgePill
@@ -618,8 +622,9 @@ internal fun AddTorrentDialog(
     onPickTorrentUri: suspend (Uri) -> String?,
     onExtractTorrentName: suspend (String, Boolean) -> String? = { _, _ -> null },
     onLookupBookCovers: suspend (String, String) -> CoverMatchResult = { _, _ -> CoverMatchResult(emptyList()) },
+    onInspectTorrentFiles: suspend (String, Boolean) -> Result<List<TorrentFileInfo>> = { _, _ -> Result.success(emptyList()) },
     onDismiss: () -> Unit,
-    onConfirm: (String, Boolean, Long, Int, Int, Boolean, PendingTransferDraft?, String) -> Unit
+    onConfirm: (String, Boolean, Long, Int, Int, Boolean, PendingTransferDraft?, String, Set<Int>, Set<String>) -> Unit
 ) {
     val context = LocalContext.current
     var sourceUri by remember(initialSourceUri) { mutableStateOf(initialSourceUri) }
@@ -628,6 +633,19 @@ internal fun AddTorrentDialog(
     var parsedFileLabel by remember(initialSourceUri, initialIsTorrentFile) {
         mutableStateOf<String?>(null)
     }
+
+    var inspectedFiles by remember { mutableStateOf<List<TorrentFileInfo>>(emptyList()) }
+    var inspectedForSource by remember { mutableStateOf("") }
+    var selectedFileIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var isInspectingFiles by remember { mutableStateOf(false) }
+    var inspectError by remember { mutableStateOf<String?>(null) }
+
+    val totalTorrentSizeBytes = remember(inspectedFiles) { inspectedFiles.sumOf { it.sizeBytes } }
+    val selectedTorrentSizeBytes = remember(inspectedFiles, selectedFileIndices) {
+        TorrentFileTree.selectedSizeBytes(inspectedFiles, selectedFileIndices)
+    }
+    val exceedsSeedrLimit = totalTorrentSizeBytes > SEEDR_FREE_LIMIT_BYTES
+    val hasFolderStructure = remember(inspectedFiles) { TorrentFileTree.hasFolders(inspectedFiles) }
 
     var bookTitle by remember(initialDraft) { mutableStateOf(initialDraft?.title.orEmpty()) }
     var bookAuthor by remember(initialDraft) { mutableStateOf(initialDraft?.author.orEmpty()) }
@@ -653,6 +671,63 @@ internal fun AddTorrentDialog(
     var chunkMb by remember { mutableFloatStateOf(defaultChunkMb.toFloat()) }
     var deleteChunks by remember { mutableStateOf(defaultDeleteChunks) }
     val scope = rememberCoroutineScope()
+
+    fun applyInspectedFiles(sourceKey: String, files: List<TorrentFileInfo>) {
+        inspectedFiles = files
+        inspectedForSource = sourceKey
+        val audio = TorrentFileTree.audioIndices(files)
+        selectedFileIndices = if (audio.isNotEmpty() && audio.size < files.size) {
+            audio
+        } else {
+            files.map { it.index }.toSet()
+        }
+        inspectError = null
+        if (files.sumOf { it.sizeBytes } > SEEDR_FREE_LIMIT_BYTES &&
+            selectedEngine == TorrentTaskEntity.ENGINE_SEEDR
+        ) {
+            selectedEngine = TorrentTaskEntity.ENGINE_TORRENT
+        }
+    }
+
+    fun inspectCurrentSource() {
+        val cleaned = sourceUri.trim()
+        if (cleaned.isBlank() || isInspectingFiles) return
+        scope.launch {
+            isInspectingFiles = true
+            inspectError = null
+            val res = onInspectTorrentFiles(cleaned, isTorrentFile)
+            isInspectingFiles = false
+            res.onSuccess { files ->
+                if (files.isEmpty()) {
+                    inspectError = "No files found in this torrent."
+                } else {
+                    applyInspectedFiles(cleaned, files)
+                }
+            }.onFailure { err ->
+                inspectError = err.message ?: "Could not load torrent file list."
+            }
+        }
+    }
+
+    // Reset inspection when source changes; auto-inspect .torrent files immediately.
+    LaunchedEffect(sourceUri, isTorrentFile) {
+        val cleaned = sourceUri.trim()
+        if (cleaned != inspectedForSource) {
+            inspectedFiles = emptyList()
+            selectedFileIndices = emptySet()
+            inspectError = null
+        }
+        if (isTorrentFile && cleaned.isNotBlank() && cleaned != inspectedForSource) {
+            isInspectingFiles = true
+            val res = onInspectTorrentFiles(cleaned, true)
+            isInspectingFiles = false
+            res.onSuccess { files ->
+                if (files.isNotEmpty()) applyInspectedFiles(cleaned, files)
+            }.onFailure { err ->
+                inspectError = err.message ?: "Could not read .torrent file contents."
+            }
+        }
+    }
 
     fun applyBookMatch(match: DiscoverBook) {
         bookTitle = match.title
@@ -1173,6 +1248,93 @@ internal fun AddTorrentDialog(
                 }
             }
 
+            // Folders & Files selector card (auto-loaded for .torrent; on-demand for magnet links)
+            Surface(
+                color = RelayColors.SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Folders & Files",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = RelayColors.TextPrimary
+                            )
+                            Text(
+                                text = when {
+                                    isInspectingFiles -> "Reading torrent structure…"
+                                    inspectedFiles.isNotEmpty() && hasFolderStructure ->
+                                        "Expand folders to pick specific subfolders or files."
+                                    inspectedFiles.isNotEmpty() ->
+                                        "Select which files to download and upload."
+                                    isTorrentFile -> "Pick a .torrent file to browse its folders."
+                                    else -> "Optional: fetch metadata first to choose specific folders."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.TextTertiary
+                            )
+                        }
+                        if (isInspectingFiles) {
+                            CircularProgressIndicator(
+                                color = RelayColors.Amber,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else if (sourceUri.isNotBlank()) {
+                            TextButton(
+                                onClick = { inspectCurrentSource() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (inspectedFiles.isEmpty()) "Browse" else "Refresh",
+                                    color = RelayColors.Amber,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+
+                    inspectError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RelayColors.Coral
+                        )
+                    }
+
+                    if (inspectedFiles.isNotEmpty()) {
+                        TorrentFileTreePicker(
+                            files = inspectedFiles,
+                            selectedIndices = selectedFileIndices,
+                            onSelectionChange = { selectedFileIndices = it }
+                        )
+                    } else if (!isTorrentFile && sourceUri.isNotBlank() && !isInspectingFiles) {
+                        FilledTonalButton(
+                            onClick = { inspectCurrentSource() },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = RelayColors.SurfaceHigh,
+                                contentColor = RelayColors.TextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Browse Folders & Files")
+                        }
+                    }
+                }
+            }
+
             // Download Engine selector (Direct P2P always default)
             Surface(
                 color = RelayColors.SurfaceCard,
@@ -1198,29 +1360,42 @@ internal fun AddTorrentDialog(
                             onClick = { selectedEngine = TorrentTaskEntity.ENGINE_TORRENT }
                         )
                         RelayPillChip(
-                            label = "Seedr (≤ 2 GB)",
+                            label = if (exceedsSeedrLimit) "Seedr (> 2 GB)" else "Seedr (≤ 2 GB)",
                             selected = selectedEngine == TorrentTaskEntity.ENGINE_SEEDR,
                             onClick = {
-                                if (seedrConnected) {
+                                if (seedrConnected && !exceedsSeedrLimit) {
                                     selectedEngine = TorrentTaskEntity.ENGINE_SEEDR
                                 }
+                            },
+                            unselectedContent = if (!seedrConnected || exceedsSeedrLimit) {
+                                RelayColors.TextTertiary
+                            } else {
+                                RelayColors.TextSecondary
                             }
                         )
                     }
                     Text(
                         text = when {
-                            !seedrConnected -> "Connect a free Seedr account in Settings to use cloud fetching for slow torrents (≤ 2 GB)."
-                            selectedEngine == TorrentTaskEntity.ENGINE_SEEDR -> "Fetches on Seedr cloud servers first, streams to Telegram, then frees your 2 GB slot."
-                            else -> "Direct peer-to-peer sequential download (default, no size limit)."
+                            !seedrConnected ->
+                                "Connect a free Seedr account in Settings to use cloud fetching for slow torrents (≤ 2 GB)."
+                            exceedsSeedrLimit ->
+                                "Full torrent is ${formatTorrentSize(totalTorrentSizeBytes)}. Seedr free tier checks the full torrent size before filtering (selected: ${formatTorrentSize(selectedTorrentSizeBytes)}) — use Direct P2P to download only selected folders."
+                            selectedEngine == TorrentTaskEntity.ENGINE_SEEDR && inspectedFiles.isNotEmpty() && selectedFileIndices.size < inspectedFiles.size ->
+                                "Seedr fetches the full ${formatTorrentSize(totalTorrentSizeBytes)} torrent in cloud, then streams only your selected ${selectedFileIndices.size} files (${formatTorrentSize(selectedTorrentSizeBytes)}) to Telegram and deletes the Seedr copy."
+                            selectedEngine == TorrentTaskEntity.ENGINE_SEEDR ->
+                                "Fetches on Seedr cloud servers first, streams to Telegram, then frees your 2 GB slot."
+                            else ->
+                                "Direct peer-to-peer sequential download (default, no size limit, skips unselected folders)."
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = RelayColors.TextTertiary
+                        color = if (exceedsSeedrLimit && seedrConnected) RelayColors.Amber else RelayColors.TextTertiary
                     )
                 }
             }
 
+            val hasValidFileSelection = inspectedFiles.isEmpty() || selectedFileIndices.isNotEmpty()
             Button(
-                enabled = sourceUri.isNotBlank() && selectedChatId != null,
+                enabled = sourceUri.isNotBlank() && selectedChatId != null && hasValidFileSelection,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = RelayColors.Amber,
@@ -1245,6 +1420,16 @@ internal fun AddTorrentDialog(
                     } else {
                         initialDraft
                     }
+                    val persistSubset = inspectedFiles.isNotEmpty() && selectedFileIndices.size < inspectedFiles.size
+                    val outIndices = if (persistSubset) selectedFileIndices else emptySet()
+                    val outPaths = if (persistSubset) {
+                        inspectedFiles
+                            .filter { it.index in selectedFileIndices }
+                            .map { it.path.ifBlank { it.name } }
+                            .toSet()
+                    } else {
+                        emptySet()
+                    }
                     onConfirm(
                         cleanUri,
                         isTorrentFile,
@@ -1253,14 +1438,24 @@ internal fun AddTorrentDialog(
                         chunkMb.roundToInt(),
                         deleteChunks,
                         draftToSave,
-                        selectedEngine
+                        selectedEngine,
+                        outIndices,
+                        outPaths
                     )
                 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
             ) {
-                Text("Start Streaming Transfer")
+                Text(
+                    if (inspectedFiles.isNotEmpty() && selectedFileIndices.isEmpty()) {
+                        "Select at least 1 file"
+                    } else if (inspectedFiles.isNotEmpty() && selectedFileIndices.size < inspectedFiles.size) {
+                        "Transfer ${selectedFileIndices.size} Selected (${formatTorrentSize(selectedTorrentSizeBytes)})"
+                    } else {
+                        "Start Streaming Transfer"
+                    }
+                )
             }
             Spacer(Modifier.height(10.dp))
         }

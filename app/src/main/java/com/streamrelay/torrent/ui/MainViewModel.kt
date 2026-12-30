@@ -20,6 +20,9 @@ import com.streamrelay.torrent.core.sync.GistSyncManager
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
 import com.streamrelay.torrent.core.telegram.TelegramClient
 import com.streamrelay.torrent.core.telegram.TelegramCredentials
+import com.streamrelay.torrent.core.torrent.LibTorrentEngine
+import com.streamrelay.torrent.core.torrent.TorrentFileInfo
+import com.streamrelay.torrent.core.torrent.TorrentFileTree
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.AudiobookDao
@@ -77,7 +80,8 @@ class MainViewModel(
     private val bookCoverLookup: BookCoverLookup,
     private val backupManager: BackupManager,
     private val seedrClient: SeedrClient,
-    private val routingEngine: RoutingTorrentEngine
+    private val routingEngine: RoutingTorrentEngine,
+    private val libTorrentEngine: LibTorrentEngine
 ) : AndroidViewModel(app) {
 
     private val transientError = MutableStateFlow<String?>(null)
@@ -391,7 +395,9 @@ class MainViewModel(
         chunkSizeMb: Int,
         deleteChunksAfterUpload: Boolean,
         linkedBook: PendingTransferDraft? = null,
-        engineType: String = TorrentTaskEntity.ENGINE_TORRENT
+        engineType: String = TorrentTaskEntity.ENGINE_TORRENT,
+        selectedFileIndices: Set<Int> = emptySet(),
+        selectedFilePaths: Set<String> = emptySet()
     ) = viewModelScope.launch {
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
@@ -428,6 +434,8 @@ class MainViewModel(
             thresholdPercent = thresholdPercent.coerceIn(1, 50),
             chunkSizeBytes = chunkSizeMb.toLong().coerceAtLeast(1L) * 1024L * 1024L,
             deleteChunksAfterUpload = deleteChunksAfterUpload,
+            selectedFileIndices = selectedFileIndices.sorted().joinToString(","),
+            selectedFilePaths = TorrentFileTree.encodePaths(selectedFilePaths),
             status = TorrentPipelineStatus.FETCHING_METADATA.name,
             createdAt = now,
             updatedAt = now,
@@ -643,6 +651,18 @@ class MainViewModel(
         withContext(Dispatchers.IO) {
             TorrentTitleParser.extractRawName(sourceUri, isTorrentFile)
         }
+
+    suspend fun inspectTorrentFiles(
+        sourceUri: String,
+        isTorrentFile: Boolean
+    ): Result<List<TorrentFileInfo>> {
+        val tempDir = File(app.cacheDir, "inspect_tmp")
+        return libTorrentEngine.inspectTorrent(
+            sourceUri = sourceUri,
+            isTorrentFile = isTorrentFile,
+            tempDir = tempDir
+        )
+    }
 
     suspend fun lookupBookCovers(query: String, authorHint: String = ""): CoverMatchResult {
         val country = runCatching { appPreferences.prefs.first().discoverCountry }.getOrDefault("us")

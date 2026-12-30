@@ -107,6 +107,59 @@ class LibTorrentEngine(
         }
     }
 
+    /**
+     * Fetches the file list and sizes for a `.torrent` file or magnet link without downloading
+     * file payload bytes, so the user can choose specific folders/subfolders beforehand.
+     */
+    suspend fun inspectTorrent(
+        sourceUri: String,
+        isTorrentFile: Boolean,
+        tempDir: File,
+        timeoutSeconds: Int = 25
+    ): Result<List<TorrentFileInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleaned = sourceUri.trim()
+            if (cleaned.isBlank()) {
+                error("Enter a magnet link or pick a .torrent file first.")
+            }
+            if (isTorrentFile) {
+                val file = File(cleaned)
+                if (!file.exists()) error("Torrent file not found.")
+                val info = TorrentInfo(file)
+                return@runCatching buildCachedMetadata(info).staticFiles
+            }
+
+            val hashHex = extractMagnetInfoHash(cleaned)
+                ?: error("Invalid magnet link (missing infohash).")
+            val mgr = ensureSessionStarted()
+
+            // Reuse metadata immediately if this torrent is already in the session.
+            val existing = findHandle(mgr, hashHex)
+            val existingInfo = existing?.takeIf { it.isValid }?.torrentFile()?.takeIf { it.isValid }
+            if (existingInfo != null) {
+                return@runCatching buildCachedMetadata(existingInfo).staticFiles
+            }
+
+            val inspectDir = File(tempDir, "inspect_${hashHex.take(12)}_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            try {
+                CrashLogger.info(TAG, "Inspecting magnet metadata hash=$hashHex timeout=${timeoutSeconds}s")
+                val metadata = mgr.fetchMagnet(cleaned, timeoutSeconds.coerceIn(5, 60), inspectDir)
+                    ?: error("Timed out fetching metadata. You can retry or start downloading directly.")
+                if (metadata.isEmpty()) {
+                    error("Received empty metadata for this magnet link.")
+                }
+                val info = TorrentInfo.bdecode(metadata)
+                buildCachedMetadata(info).staticFiles
+            } finally {
+                runCatching { inspectDir.deleteRecursively() }
+            }
+        }.onFailure { err ->
+            CrashLogger.error(TAG, "inspectTorrent failed", err)
+        }
+    }
+
     override suspend fun start(request: TorrentRequest) = withContext(Dispatchers.IO) {
         val stateFlow = states.getOrPut(request.taskId) {
             MutableStateFlow(

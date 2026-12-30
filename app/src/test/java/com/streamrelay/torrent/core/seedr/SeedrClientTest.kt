@@ -216,4 +216,38 @@ class SeedrClientTest {
         )
         assertEquals(listOf("01.m4b", "02.mp3"), picked.map { it.name })
     }
+
+    @Test
+    fun `filters selected subfolders on Seedr with exact and stripped-root matching`() {
+        val seedrFiles = listOf(
+            SeedrFileItem(1, 10, "01.mp3", "Collection/Book 1/01.mp3", 1000),
+            SeedrFileItem(2, 10, "02.mp3", "Collection/Book 2/Disc 1/02.mp3", 2000),
+            SeedrFileItem(3, 10, "03.mp3", "Collection/Book 2/Disc 2/03.mp3", 3000),
+            SeedrFileItem(4, 10, "cover.jpg", "Collection/Book 2/cover.jpg", 500)
+        )
+
+        // Exact normalized relative path match
+        val exact = SeedrEngine.filterSelectedOrAudio(
+            seedrFiles,
+            setOf("Collection/Book 2/Disc 1/02.mp3")
+        )
+        assertEquals(listOf("02.mp3"), exact.map { it.name })
+
+        // Stripped root folder name (common when Seedr flattens/renames the outer torrent folder)
+        val stripped = seedrFiles.map { it.copy(relativePath = it.relativePath.removePrefix("Collection/")) }
+        val matchedStripped = SeedrEngine.filterSelectedOrAudio(
+            stripped,
+            setOf("Collection/Book 2/Disc 2/03.mp3")
+        )
+        assertEquals(listOf("03.mp3"), matchedStripped.map { it.name })
+
+        // Empty selection falls back to audio files only
+        val fallbackAudio = SeedrEngine.filterSelectedOrAudio(seedrFiles, emptySet())
+        assertEquals(listOf("01.mp3", "02.mp3", "03.mp3"), fallbackAudio.map { it.name })
+
+        // Free limit message explicitly notes full-torrent check
+        val rejection = SeedrEngine.checkFreeLimit(SEEDR_FREE_LIMIT_BYTES + 10L, SEEDR_FREE_LIMIT_BYTES, 0L)
+        assertNotNull(rejection)
+        assertTrue(rejection!!.contains("Full torrent"))
+    }
 }
