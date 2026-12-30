@@ -10,11 +10,14 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -76,6 +79,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var retryJob: Job? = null
 
     private var sleepEndsAtMs: Long = 0L
     private var sleepMode: Int = SleepTimerLogic.MODE_OFF
@@ -101,6 +105,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
     private var lastKnownPositionMs: Long = 0L
     private var lastKnownTrackIndex: Int = -1
     private var lastPeriodicGistSyncMs: Long = 0L
+    private var playbackRetryCount: Int = 0
 
     private val trackCache = mutableMapOf<String, List<AudioTrack>>()
 
@@ -127,13 +132,26 @@ class AudiobookPlaybackService : MediaLibraryService() {
             )
         }
 
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                30_000, // minBufferMs
+                90_000, // maxBufferMs
+                2_000,  // bufferForPlaybackMs
+                4_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
             .build()
 
         val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory, extractorsFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(15_000L)
@@ -148,7 +166,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) {
                     val pausedAt = lastPausedAtMs
-                    if (smartRewindEnabled && pausedAt > 0L) {
+                    if (smartRewindEnabled && pausedAt > 0L && exoPlayer.playbackState == Player.STATE_READY) {
                         val pausedFor = System.currentTimeMillis() - pausedAt
                         val rewindMs = SmartRewind.calculateRewindMs(pausedFor)
                         if (rewindMs > 0L && exoPlayer.currentPosition > 0L) {
@@ -198,6 +216,11 @@ class AudiobookPlaybackService : MediaLibraryService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    lastPausedAtMs = 0L
+                    playbackRetryCount = 0
+                    retryJob?.cancel()
+                }
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
                     (sleepMode == SleepTimerLogic.MODE_END_OF_CHAPTER || sleepMode == SleepTimerLogic.MODE_END_OF_NEXT_CHAPTER)
                 ) {
@@ -216,7 +239,11 @@ class AudiobookPlaybackService : MediaLibraryService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+                if (playbackState == Player.STATE_READY) {
+                    playbackRetryCount = 0
+                } else if (playbackState == Player.STATE_ENDED) {
+                    retryJob?.cancel()
+                    playbackRetryCount = 0
                     accumulateStatsTick(exoPlayer)
                     flushListeningStats()
                     if (sleepMode != SleepTimerLogic.MODE_OFF) {
@@ -234,6 +261,35 @@ class AudiobookPlaybackService : MediaLibraryService() {
                 } else if (playbackState == Player.STATE_IDLE) {
                     flushListeningStats()
                     serviceScope.launch(Dispatchers.IO) { telegramFactory?.cancelActiveDownload() }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val msg = "${error.errorCodeName}: ${error.cause?.message ?: error.message.orEmpty()}"
+                CrashLogger.error(TAG, "ExoPlayer error: $msg", error)
+                val isRecoverableIo = error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+                val isHardMissingChunk = msg.contains("Missing audio chunk", ignoreCase = true) ||
+                    msg.contains("No uploaded Telegram chunks", ignoreCase = true) ||
+                    msg.contains("Audiobook track not found", ignoreCase = true)
+                if (isRecoverableIo && !isHardMissingChunk && playbackRetryCount < MAX_PLAYBACK_RETRIES && exoPlayer.mediaItemCount > 0) {
+                    val attempt = ++playbackRetryCount
+                    val resumeIdx = lastKnownTrackIndex.takeIf { it in 0 until exoPlayer.mediaItemCount }
+                        ?: exoPlayer.currentMediaItemIndex
+                    val resumePos = lastKnownPositionMs.takeIf { it > 0L }
+                        ?: exoPlayer.currentPosition.coerceAtLeast(0L)
+                    CrashLogger.info(TAG, "Retrying playback ($attempt/$MAX_PLAYBACK_RETRIES) at track=$resumeIdx pos=${resumePos}ms")
+                    retryJob?.cancel()
+                    retryJob = serviceScope.launch {
+                        delay(1_500L * attempt)
+                        val p = player ?: return@launch
+                        if (p.mediaItemCount == 0 || p.playbackState != Player.STATE_IDLE || !p.playWhenReady) return@launch
+                        p.seekTo(resumeIdx.coerceIn(0, p.mediaItemCount - 1), resumePos)
+                        p.prepare()
+                        p.play()
+                    }
                 }
             }
         })
@@ -282,6 +338,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        retryJob?.cancel()
         player?.let { accumulateStatsTick(it) }
         flushListeningStats()
         persistCurrentPosition(triggerGistSync = true, useDetachedScope = true)
@@ -332,6 +389,8 @@ class AudiobookPlaybackService : MediaLibraryService() {
                 delay(TICK_INTERVAL_MS)
                 val p = player ?: break
                 if (!p.isPlaying) break
+                lastKnownPositionMs = p.currentPosition.coerceAtLeast(0L)
+                lastKnownTrackIndex = p.currentMediaItemIndex
                 accumulateStatsTick(p)
                 checkChapterSleepBoundary(p)
                 tickCount++
@@ -685,6 +744,9 @@ class AudiobookPlaybackService : MediaLibraryService() {
                             activeChaptersBookId = null
                         }
                     }
+                    lastPausedAtMs = 0L
+                    playbackRetryCount = 0
+                    retryJob?.cancel()
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
             }
@@ -903,6 +965,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
         private const val PERSIST_EVERY_N_TICKS = 5
         private const val STATS_FLUSH_EVERY_N_TICKS = 30
         private const val PERIODIC_GIST_SYNC_INTERVAL_MS = 60_000L
+        private const val MAX_PLAYBACK_RETRIES = 2
         private const val SEEK_LOG_THRESHOLD_MS = 10_000L
         private const val SLEEP_FADE_OUT_MS = 10_000L
         private const val VOLUME_BOOST_GAIN_MB = 600 // +6 dB gentle speech boost

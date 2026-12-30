@@ -130,9 +130,61 @@ class TelegramChunkDataSourceTest {
         assertEquals(2, fakeClient.readCalls)
     }
 
+    @Test
+    fun `does not cache truncated reads and assembles complete block across partial reads`() = runBlocking {
+        val fullBlock = ByteArray(64) { (it + 10).toByte() }
+        val fakeClient = FakeStreamingTelegramClient(
+            files = mapOf("rf0" to (9 to fullBlock)),
+            maxBytesPerReadCall = 24
+        )
+        val shared = SharedChunkCache(maxCachedBlocks = 4)
+        val reader = TelegramChunkByteReader(
+            telegramClient = fakeClient,
+            chunks = listOf(AudioChunk(0, "rf0", 10L, 0L, 64L)),
+            declaredTotalSize = 64L,
+            blockSize = 64,
+            sharedCache = shared
+        )
+
+        val firstRead = reader.read(0L, 64)
+        assertArrayEquals(fullBlock, firstRead)
+        // Must have looped across partial reads (24 + 24 + 16 = 64)
+        assertEquals(3, fakeClient.readCalls)
+        // Complete block is now cached -> reading again makes 0 extra read calls
+        val secondRead = reader.read(10L, 30)
+        assertArrayEquals(fullBlock.copyOfRange(10, 40), secondRead)
+        assertEquals(3, fakeClient.readCalls)
+    }
+
+    @Test
+    fun `throws IOException instead of returning fake EOF after repeated empty mid-stream reads`() = runBlocking {
+        val fakeClient = FakeStreamingTelegramClient(
+            files = mapOf("rf0" to (3 to ByteArray(64) { 1 })),
+            alwaysReturnEmpty = true
+        )
+        val reader = TelegramChunkByteReader(
+            telegramClient = fakeClient,
+            chunks = listOf(AudioChunk(0, "rf0", 10L, 0L, 64L)),
+            declaredTotalSize = 64L,
+            blockSize = 64,
+            waitTimeoutMs = 300L
+        )
+
+        val err = try {
+            reader.read(0L, 32)
+            null
+        } catch (e: java.io.IOException) {
+            e
+        }
+        assertEquals(true, err != null)
+        assertEquals(TelegramChunkByteReader.MAX_EMPTY_READ_RETRIES, fakeClient.readCalls)
+    }
+
     private class FakeStreamingTelegramClient(
         private val files: Map<String, Pair<Int, ByteArray>>,
-        private var failFirstReadWith: Exception? = null
+        private var failFirstReadWith: Exception? = null,
+        private val maxBytesPerReadCall: Int = Int.MAX_VALUE,
+        private val alwaysReturnEmpty: Boolean = false
     ) : TelegramClient {
         private val byId = files.values.associate { it.first to it.second }
         var readCalls = 0
@@ -172,9 +224,11 @@ class TelegramChunkDataSourceTest {
                 failFirstReadWith = null
                 throw err
             }
+            if (alwaysReturnEmpty) return ByteArray(0)
             val data = byId[fileId] ?: return ByteArray(0)
             val start = offset.toInt().coerceIn(0, data.size)
-            val end = (start + count.toInt()).coerceIn(start, data.size)
+            val cappedCount = minOf(count.toInt(), maxBytesPerReadCall)
+            val end = (start + cappedCount).coerceIn(start, data.size)
             return data.copyOfRange(start, end)
         }
 

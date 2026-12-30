@@ -1652,7 +1652,9 @@ private fun NowPlayingControlsColumn(
                     sliderState.value = fraction
                 },
                 onValueChangeFinished = {
-                    onSeekTo(dragPos.toLong())
+                    if (dragging && duration > 0L) {
+                        onSeekTo((sliderState.value.coerceIn(0f, 1f) * safeDuration).toLong())
+                    }
                     dragging = false
                 },
                 thumb = {
