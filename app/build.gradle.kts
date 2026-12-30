@@ -29,8 +29,8 @@ android {
         applicationId = "com.streamrelay.torrent"
         minSdk = 26
         targetSdk = 37
-        versionCode = 27
-        versionName = "2.8.3"
+        versionCode = 28
+        versionName = "2.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

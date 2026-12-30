@@ -9,6 +9,9 @@ import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.player.ChannelLibrarySync
 import com.streamrelay.torrent.core.player.PlayerController
 import com.streamrelay.torrent.core.rss.RssRepository
+import com.streamrelay.torrent.core.seedr.RoutingTorrentEngine
+import com.streamrelay.torrent.core.seedr.SeedrClient
+import com.streamrelay.torrent.core.seedr.SeedrEngine
 import com.streamrelay.torrent.core.sources.AudiobookBaySource
 import com.streamrelay.torrent.core.sources.ExttoSource
 import com.streamrelay.torrent.core.sources.SourceSearchManager
@@ -40,7 +43,8 @@ val appModule = module {
             .addMigrations(
                 StreamRelayDatabase.MIGRATION_1_2,
                 StreamRelayDatabase.MIGRATION_2_3,
-                StreamRelayDatabase.MIGRATION_3_4
+                StreamRelayDatabase.MIGRATION_3_4,
+                StreamRelayDatabase.MIGRATION_4_5
             )
             .build()
     }
@@ -56,7 +60,16 @@ val appModule = module {
 
     single<TelegramClient> { TdLibTelegramClient(androidContext()) }
     single { LibTorrentEngine(stateDir = File(androidContext().filesDir, "libtorrent")) }
-    single<TorrentEngine> { get<LibTorrentEngine>() }
+    single { SeedrClient() }
+    single { SeedrEngine(seedrClient = get(), appPreferences = get()) }
+    single {
+        RoutingTorrentEngine(
+            torrentEngine = get<LibTorrentEngine>(),
+            seedrEngine = get<SeedrEngine>(),
+            torrentTaskDao = get()
+        )
+    }
+    single<TorrentEngine> { get<RoutingTorrentEngine>() }
 
     single {
         val telegram = get<TelegramClient>()

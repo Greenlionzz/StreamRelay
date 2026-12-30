@@ -462,6 +462,9 @@ class StreamRelayCoreTest {
         override suspend fun updateStatus(id: String, status: String, errorMessage: String?, updatedAt: Long) {
             map.value[id]?.let { upsert(it.copy(status = status, errorMessage = errorMessage, updatedAt = updatedAt)) }
         }
+        override suspend fun updateEngineType(id: String, engineType: String, updatedAt: Long) {
+            map.value[id]?.let { upsert(it.copy(engineType = engineType, status = "FETCHING_METADATA", errorMessage = null, updatedAt = updatedAt)) }
+        }
         override suspend fun updateDownloadProgress(
             id: String,
             downloadedBytes: Long,

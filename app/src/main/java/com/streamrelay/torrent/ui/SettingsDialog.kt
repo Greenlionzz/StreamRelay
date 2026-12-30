@@ -39,8 +39,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import com.streamrelay.torrent.core.player.SleepTimerLogic
+import com.streamrelay.torrent.core.seedr.SEEDR_FREE_LIMIT_BYTES
+import com.streamrelay.torrent.core.seedr.SeedrDeviceCode
 import com.streamrelay.torrent.data.local.ChannelEntity
 import com.streamrelay.torrent.data.local.UserPrefs
 import com.streamrelay.torrent.ui.theme.GlassBorder
@@ -59,6 +65,8 @@ fun SettingsDialog(
     prefs: UserPrefs,
     channels: List<ChannelEntity>,
     syncingGist: Boolean = false,
+    seedrDeviceCode: SeedrDeviceCode? = null,
+    seedrConnecting: Boolean = false,
     onSaveSources: (String, Boolean, String, Boolean, String) -> Unit,
     onSavePlaybackSettings: (Boolean, Boolean, Boolean, Int, Int) -> Unit,
     onSaveAutoSleepSettings: (Boolean, Int, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
@@ -67,12 +75,20 @@ fun SettingsDialog(
     onImportBackup: (Uri) -> Unit = {},
     onSaveGistSettings: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onSyncGistNow: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onStartSeedrAuth: () -> Unit = {},
+    onCancelSeedrAuth: () -> Unit = {},
+    onDisconnectSeedr: () -> Unit = {},
+    onSaveSeedrAutoDelete: (Boolean) -> Unit = {},
+    onRefreshSeedrQuota: () -> Unit = {},
     onSelectDefaultChat: (Long) -> Unit,
     onRefreshChannels: () -> Unit,
     onCreateChannel: (String) -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     var abbUrl by remember(prefs.abbBaseUrl) { mutableStateOf(prefs.abbBaseUrl) }
     var abbEnabled by remember(prefs.abbEnabled) { mutableStateOf(prefs.abbEnabled) }
     var exttoUrl by remember(prefs.exttoBaseUrl) { mutableStateOf(prefs.exttoBaseUrl) }
@@ -509,6 +525,189 @@ fun SettingsDialog(
                             Text("Syncing…")
                         } else {
                             Text("Sync Now")
+                        }
+                    }
+                }
+            }
+
+            // Seedr Cloud (Optional Fast Cloud Fetch for ≤ 2 GB files)
+            Surface(
+                color = RelayColors.SurfaceCard,
+                border = GlassBorder,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Seedr Cloud (Optional)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RelayColors.TextPrimary
+                    )
+                    Text(
+                        text = "Direct P2P stays default. Use Seedr for slow/old torrents up to 2 GB (free account) via device-code sign-in — no password stored.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextTertiary
+                    )
+                    if (prefs.hasSeedr) {
+                        val usedText = ByteFormat.bytes(prefs.seedrSpaceUsedBytes)
+                        val maxText = ByteFormat.bytes(prefs.seedrSpaceMaxBytes)
+                        val freeNote = if (prefs.seedrSpaceMaxBytes <= SEEDR_FREE_LIMIT_BYTES) " · Free cap 2 GB" else ""
+                        Text(
+                            text = "Connected · $usedText / $maxText used$freeNote",
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            color = RelayColors.Emerald
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-delete from Seedr after upload", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Frees your 2 GB slot automatically once Telegram upload completes.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RelayColors.TextTertiary
+                                )
+                            }
+                            Switch(
+                                checked = prefs.seedrAutoDelete,
+                                onCheckedChange = onSaveSeedrAutoDelete,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = RelayColors.OnAmber,
+                                    checkedTrackColor = RelayColors.Amber
+                                )
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onRefreshSeedrQuota,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RelayColors.SurfaceHigh,
+                                    contentColor = RelayColors.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            ) {
+                                Text("Refresh Quota")
+                            }
+                            FilledTonalButton(
+                                onClick = onDisconnectSeedr,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RelayColors.CoralSoft,
+                                    contentColor = RelayColors.Coral
+                                ),
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            ) {
+                                Text("Disconnect")
+                            }
+                        }
+                    } else if (seedrDeviceCode != null) {
+                        Surface(
+                            color = RelayColors.SurfaceHigh,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "Enter this code at ${seedrDeviceCode.verificationUrl}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RelayColors.TextSecondary
+                                )
+                                Text(
+                                    text = seedrDeviceCode.userCode,
+                                    style = MaterialTheme.typography.headlineMedium.tabular(),
+                                    color = RelayColors.Amber
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = RelayColors.Amber,
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Text(
+                                        "Waiting for authorization…",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RelayColors.TextTertiary
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { clipboard.setText(AnnotatedString(seedrDeviceCode.userCode)) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RelayColors.SurfaceHigh,
+                                    contentColor = RelayColors.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            ) {
+                                Text("Copy Code")
+                            }
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(seedrDeviceCode.verificationUrl))
+                                        )
+                                    }
+                                },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RelayColors.Amber,
+                                    contentColor = RelayColors.OnAmber
+                                ),
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            ) {
+                                Text("Open Browser")
+                            }
+                        }
+                        TextButton(
+                            onClick = onCancelSeedrAuth,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        ) {
+                            Text("Cancel", color = RelayColors.TextTertiary)
+                        }
+                    } else {
+                        FilledTonalButton(
+                            enabled = !seedrConnecting,
+                            onClick = onStartSeedrAuth,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = RelayColors.SurfaceHigh,
+                                contentColor = RelayColors.Amber
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(44.dp)
+                        ) {
+                            if (seedrConnecting) {
+                                CircularProgressIndicator(
+                                    color = RelayColors.Amber,
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Requesting code…")
+                            } else {
+                                Text("Connect Seedr (Device Code)")
+                            }
                         }
                     }
                 }

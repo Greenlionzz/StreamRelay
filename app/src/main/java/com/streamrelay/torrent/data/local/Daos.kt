@@ -34,6 +34,13 @@ interface TorrentTaskDao {
 
     @Query(
         """UPDATE torrent_tasks
+           SET engineType = :engineType, status = 'FETCHING_METADATA', errorMessage = NULL, updatedAt = :updatedAt
+           WHERE id = :id"""
+    )
+    suspend fun updateEngineType(id: String, engineType: String, updatedAt: Long)
+
+    @Query(
+        """UPDATE torrent_tasks
            SET downloadedBytes = :downloadedBytes,
                contiguousBytes = :contiguousBytes,
                totalSizeBytes = :totalSizeBytes,

@@ -228,6 +228,8 @@ fun StreamRelayAppNav(
             prefs = mainState.prefs,
             channels = mainState.channels,
             syncingGist = mainState.syncingGist,
+            seedrDeviceCode = mainState.seedrDeviceCode,
+            seedrConnecting = mainState.seedrConnecting,
             onSaveSources = mainViewModel::saveSources,
             onSavePlaybackSettings = mainViewModel::savePlaybackSettings,
             onSaveAutoSleepSettings = mainViewModel::saveAutoSleepSettings,
@@ -236,6 +238,11 @@ fun StreamRelayAppNav(
             onImportBackup = mainViewModel::importBackupFromUri,
             onSaveGistSettings = mainViewModel::saveGistSettings,
             onSyncGistNow = mainViewModel::syncGistNow,
+            onStartSeedrAuth = mainViewModel::startSeedrDeviceAuth,
+            onCancelSeedrAuth = mainViewModel::cancelSeedrDeviceAuth,
+            onDisconnectSeedr = mainViewModel::disconnectSeedr,
+            onSaveSeedrAutoDelete = mainViewModel::saveSeedrAutoDelete,
+            onRefreshSeedrQuota = mainViewModel::refreshSeedrQuota,
             onSelectDefaultChat = mainViewModel::selectDefaultChat,
             onRefreshChannels = mainViewModel::refreshChannels,
             onCreateChannel = mainViewModel::createPrivateChannel,
@@ -255,6 +262,7 @@ fun StreamRelayAppNav(
             defaultThreshold = mainState.prefs.defaultThresholdPercent,
             defaultChunkMb = mainState.prefs.defaultChunkSizeMb,
             defaultDeleteChunks = mainState.prefs.deleteChunksAfterUpload,
+            seedrConnected = mainState.prefs.hasSeedr,
             onRefreshChannels = mainViewModel::refreshChannels,
             onCreateChannel = mainViewModel::createPrivateChannel,
             onPickTorrentUri = mainViewModel::copyTorrentToCache,
@@ -265,7 +273,7 @@ fun StreamRelayAppNav(
                 pendingDraft = null
                 mainViewModel.consumePendingSource()
             },
-            onConfirm = { uri, isFile, chatId, threshold, chunkMb, deleteChunks, resolvedDraft ->
+            onConfirm = { uri, isFile, chatId, threshold, chunkMb, deleteChunks, resolvedDraft, engineType ->
                 showAddDialog = false
                 pendingDraft = null
                 mainViewModel.consumePendingSource()
@@ -276,7 +284,8 @@ fun StreamRelayAppNav(
                     thresholdPercent = threshold,
                     chunkSizeMb = chunkMb,
                     deleteChunksAfterUpload = deleteChunks,
-                    linkedBook = resolvedDraft
+                    linkedBook = resolvedDraft,
+                    engineType = engineType
                 )
                 isPlayerExpanded = false
                 currentTab = AppTab.TRANSFERS
@@ -519,10 +528,12 @@ fun StreamRelayAppNav(
                                             task = task,
                                             live = mainState.liveProgress[task.id],
                                             coverUrl = mainState.taskCovers[task.id],
+                                            seedrConnected = mainState.prefs.hasSeedr,
                                             onPause = { mainViewModel.pauseTorrent(task.id) },
                                             onResume = { mainViewModel.resumeTorrent(task.id) },
                                             onCancel = { mainViewModel.cancelTorrent(task.id) },
                                             onDelete = { mainViewModel.deleteTask(task.id) },
+                                            onSwitchToSeedr = { mainViewModel.switchTaskToSeedr(task.id) },
                                             modifier = Modifier.animateItem(
                                                 fadeInSpec = tween(RelayMotion.StateMs, easing = RelayMotion.EaseOut),
                                                 placementSpec = RelayMotion.settleSpring()

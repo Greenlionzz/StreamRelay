@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ListenEventEntity::class,
         ListeningSessionEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class StreamRelayDatabase : RoomDatabase() {
@@ -195,6 +195,12 @@ abstract class StreamRelayDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_sessions_dateKey` ON `listening_sessions` (`dateKey`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_sessions_audiobookId` ON `listening_sessions` (`audiobookId`)")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `torrent_tasks` ADD COLUMN `engineType` TEXT NOT NULL DEFAULT 'TORRENT'")
             }
         }
     }

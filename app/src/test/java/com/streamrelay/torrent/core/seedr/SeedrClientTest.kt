@@ -1,0 +1,84 @@
+package com.streamrelay.torrent.core.seedr
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SeedrClientTest {
+
+    private val client = SeedrClient { throw AssertionError("Network should not be hit") }
+
+    @Test
+    fun `parses device code and token poll responses`() {
+        val deviceJson = """
+            {
+              "device_code": "dev-123",
+              "user_code": "ABCD1234",
+              "verification_url": "https://www.seedr.cc/devices",
+              "interval": 5,
+              "expires_in": 1800
+            }
+        """.trimIndent()
+        val dc = client.parseDeviceCode(deviceJson)
+        assertEquals("dev-123", dc.deviceCode)
+        assertEquals("ABCD1234", dc.userCode)
+        assertEquals("https://www.seedr.cc/devices", dc.verificationUrl)
+        assertEquals(5, dc.intervalSeconds)
+
+        assertTrue(client.parseTokenPoll("""{"error":"authorization_pending"}""") is SeedrTokenPollResult.Pending)
+        val auth = client.parseTokenPoll("""{"access_token":"tok-abc","refresh_token":"ref-xyz"}""")
+        assertTrue(auth is SeedrTokenPollResult.Authorized)
+        assertEquals("tok-abc", (auth as SeedrTokenPollResult.Authorized).accessToken)
+        assertEquals("ref-xyz", auth.refreshToken)
+        assertTrue(client.parseTokenPoll("""{"error":"access_denied"}""") is SeedrTokenPollResult.Error)
+    }
+
+    @Test
+    fun `parses add torrent and folder contents responses`() {
+        val addOk = client.parseAddResult("""{"result":true,"user_torrent_id":99,"title":"Dune","torrent_hash":"AABB"}""")
+        assertNull(addOk.error)
+        assertEquals(99L, addOk.torrentId)
+        assertEquals("aabb", addOk.infoHash)
+
+        val addErr = client.parseAddResult("""{"result":false,"error":"not_enough_space"}""")
+        assertEquals("not_enough_space", addErr.error)
+
+        val folderJson = """
+            {
+              "folder_id": 0,
+              "name": "root",
+              "space_max": 2147483648,
+              "space_used": 500000000,
+              "torrents": [{"id": 7, "name": "Dune", "size": 400000000, "progress": "45.5", "hash": "AABB"}],
+              "folders": [{"id": 12, "name": "Completed Book", "size": 300000000}],
+              "files": [{"folder_file_id": 55, "name": "sample.m4b", "size": 123456}]
+            }
+        """.trimIndent()
+        val root = client.parseFolderContents(folderJson)
+        assertEquals(SEEDR_FREE_LIMIT_BYTES, root.spaceMaxBytes)
+        assertEquals(1, root.torrents.size)
+        assertEquals(45.5, root.torrents.first().progressPercent, 0.01)
+        assertEquals(12L, root.folders.first().id)
+        assertEquals(55L, root.files.first().id)
+    }
+
+    @Test
+    fun `enforces 2 GB free tier cap and prefers audio files`() {
+        val twoGb = SEEDR_FREE_LIMIT_BYTES
+        assertNotNull(SeedrEngine.checkFreeLimit(twoGb + 1L, twoGb, 0L))
+        assertNotNull(SeedrEngine.checkFreeLimit(900L * 1024 * 1024, twoGb, 1500L * 1024 * 1024))
+        assertNull(SeedrEngine.checkFreeLimit(500L * 1024 * 1024, twoGb, 0L))
+
+        val picked = SeedrEngine.pickAudioOrAll(
+            listOf(
+                SeedrFileItem(1, 10, "cover.jpg", "Book/cover.jpg", 5000),
+                SeedrFileItem(2, 10, "02.mp3", "Book/02.mp3", 100000),
+                SeedrFileItem(3, 10, "01.m4b", "Book/01.m4b", 100000),
+                SeedrFileItem(4, 10, "info.nfo", "Book/info.nfo", 200)
+            )
+        )
+        assertEquals(listOf("01.m4b", "02.mp3"), picked.map { it.name })
+    }
+}

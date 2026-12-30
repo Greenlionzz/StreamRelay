@@ -273,15 +273,15 @@ class TdLibTelegramClient(
         runCatching { requestFileRangeOrThrow(fileId, offset, limit) }.getOrNull()
 
     override suspend fun requestFileRangeOrThrow(fileId: Int, offset: Long, limit: Long): TelegramFileInfo? {
-        val file = send(
-            TdApi.DownloadFile(
-                fileId,
-                STREAM_PRIORITY,
-                offset.coerceAtLeast(0L),
-                limit.coerceAtLeast(0L),
-                false
-            )
-        ) as? TdApi.File ?: return null
+        val safeOffset = offset.coerceAtLeast(0L)
+        val safeLimit = limit.coerceAtLeast(0L)
+        val file = try {
+            send(TdApi.DownloadFile(fileId, STREAM_PRIORITY, safeOffset, safeLimit, false)) as? TdApi.File
+        } catch (e: Exception) {
+            if (!isStaleCacheError(e.message)) throw e
+            invalidateLocalFileCache(fileId)
+            send(TdApi.DownloadFile(fileId, STREAM_PRIORITY, safeOffset, safeLimit, false)) as? TdApi.File
+        } ?: return null
         return file.toTelegramFileInfo()
     }
 
@@ -295,6 +295,13 @@ class TdLibTelegramClient(
     override suspend fun cancelFileDownload(fileId: Int) {
         runCatching {
             send(TdApi.CancelDownloadFile(fileId, false))
+        }
+    }
+
+    override suspend fun invalidateLocalFileCache(fileId: Int) {
+        runCatching {
+            send(TdApi.DeleteFile(fileId))
+            CrashLogger.info(TAG, "Cleared stale TDLib local file cache for fileId=$fileId")
         }
     }
 
@@ -447,18 +454,27 @@ class TdLibTelegramClient(
         else -> null
     }
 
-    private fun TdApi.File.toTelegramFileInfo(): TelegramFileInfo = TelegramFileInfo(
-        fileId = id,
-        size = size,
-        expectedSize = expectedSize,
-        localPath = local?.path.orEmpty(),
-        isDownloadingCompleted = local?.isDownloadingCompleted == true,
-        downloadOffset = local?.downloadOffset ?: 0L,
-        downloadedPrefixSize = local?.downloadedPrefixSize ?: 0L
-    )
+    private fun TdApi.File.toTelegramFileInfo(): TelegramFileInfo {
+        val path = local?.path.orEmpty()
+        val existsOnDisk = path.isNotEmpty() && File(path).exists()
+        return TelegramFileInfo(
+            fileId = id,
+            size = size,
+            expectedSize = expectedSize,
+            localPath = if (existsOnDisk) path else "",
+            isDownloadingCompleted = existsOnDisk && local?.isDownloadingCompleted == true,
+            downloadOffset = if (existsOnDisk) (local?.downloadOffset ?: 0L) else 0L,
+            downloadedPrefixSize = if (existsOnDisk) (local?.downloadedPrefixSize ?: 0L) else 0L
+        )
+    }
 
     private companion object {
         const val TAG = "TdLibTelegramClient"
         const val STREAM_PRIORITY = 32
+
+        fun isStaleCacheError(message: String?): Boolean {
+            val m = message?.lowercase().orEmpty()
+            return m.contains("not in cache") || m.contains("can't open") || m.contains("no such file")
+        }
     }
 }

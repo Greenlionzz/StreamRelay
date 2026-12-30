@@ -110,12 +110,34 @@ class TelegramChunkDataSourceTest {
         r2.close()
     }
 
+    @Test
+    fun `recovers automatically from TDLib 400 file is not in cache error`() = runBlocking {
+        val chunkBytes = ByteArray(64) { (it + 5).toByte() }
+        val fakeClient = FakeStreamingTelegramClient(
+            files = mapOf("rf0" to (7 to chunkBytes)),
+            failFirstReadWith = IllegalStateException("400: File is not in cache")
+        )
+        val reader = TelegramChunkByteReader(
+            telegramClient = fakeClient,
+            chunks = listOf(AudioChunk(0, "rf0", 10L, 0L, 64L)),
+            declaredTotalSize = 64L,
+            blockSize = 64
+        )
+
+        val result = reader.read(0L, 32)
+        assertArrayEquals(chunkBytes.copyOfRange(0, 32), result)
+        assertEquals(1, fakeClient.invalidateCalls)
+        assertEquals(2, fakeClient.readCalls)
+    }
+
     private class FakeStreamingTelegramClient(
-        private val files: Map<String, Pair<Int, ByteArray>>
+        private val files: Map<String, Pair<Int, ByteArray>>,
+        private var failFirstReadWith: Exception? = null
     ) : TelegramClient {
         private val byId = files.values.associate { it.first to it.second }
         var readCalls = 0
         var cancelCalls = 0
+        var invalidateCalls = 0
 
         override val authState: StateFlow<TelegramAuthState> = MutableStateFlow(TelegramAuthState.Ready)
         override suspend fun start(credentials: TelegramCredentials) = Unit
@@ -145,6 +167,11 @@ class TelegramChunkDataSourceTest {
 
         override suspend fun readFilePart(fileId: Int, offset: Long, count: Long): ByteArray {
             readCalls++
+            val err = failFirstReadWith
+            if (err != null) {
+                failFirstReadWith = null
+                throw err
+            }
             val data = byId[fileId] ?: return ByteArray(0)
             val start = offset.toInt().coerceIn(0, data.size)
             val end = (start + count.toInt()).coerceIn(start, data.size)
@@ -153,6 +180,10 @@ class TelegramChunkDataSourceTest {
 
         override suspend fun cancelFileDownload(fileId: Int) {
             cancelCalls++
+        }
+
+        override suspend fun invalidateLocalFileCache(fileId: Int) {
+            invalidateCalls++
         }
     }
 }

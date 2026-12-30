@@ -30,11 +30,14 @@ data class TorrentTaskEntity(
     val errorMessage: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    val engineType: String = ENGINE_TORRENT
 ) {
     companion object {
         const val DEFAULT_THRESHOLD_PERCENT = 5
         const val DEFAULT_CHUNK_SIZE_BYTES = 50L * 1024L * 1024L
+        const val ENGINE_TORRENT = "TORRENT"
+        const val ENGINE_SEEDR = "SEEDR"
     }
 }
 

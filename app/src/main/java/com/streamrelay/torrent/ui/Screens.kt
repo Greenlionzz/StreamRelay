@@ -87,6 +87,7 @@ import com.streamrelay.torrent.core.discover.DiscoverBook
 import com.streamrelay.torrent.core.discover.TorrentTitleParser
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
+import com.streamrelay.torrent.core.seedr.SEEDR_FREE_LIMIT_BYTES
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.data.local.ChannelEntity
@@ -338,10 +339,12 @@ internal fun TorrentTaskCard(
     task: TorrentTaskEntity,
     live: PipelineProgress?,
     coverUrl: String? = null,
+    seedrConnected: Boolean = false,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
+    onSwitchToSeedr: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val status = live?.status ?: TorrentPipelineStatus.fromStored(task.status)
@@ -406,11 +409,23 @@ internal fun TorrentTaskCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    RelayBadgePill(
-                        text = statusLabel,
-                        containerColor = pillBg,
-                        contentColor = pillFg
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RelayBadgePill(
+                            text = statusLabel,
+                            containerColor = pillBg,
+                            contentColor = pillFg
+                        )
+                        if (task.engineType == TorrentTaskEntity.ENGINE_SEEDR) {
+                            RelayBadgePill(
+                                text = "Seedr",
+                                containerColor = RelayColors.CyanSoft,
+                                contentColor = RelayColors.Cyan
+                            )
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (status.isTerminal) {
@@ -561,6 +576,27 @@ internal fun TorrentTaskCard(
                     )
                 }
             }
+
+            val canSwitchToSeedr = seedrConnected &&
+                task.engineType != TorrentTaskEntity.ENGINE_SEEDR &&
+                (total <= 0L || total <= SEEDR_FREE_LIMIT_BYTES) &&
+                (status == TorrentPipelineStatus.PAUSED ||
+                    status == TorrentPipelineStatus.FAILED ||
+                    (status == TorrentPipelineStatus.FETCHING_METADATA && peers == 0) ||
+                    (status == TorrentPipelineStatus.STREAMING && peers == 0 && dlSpeed == 0L))
+            if (canSwitchToSeedr) {
+                FilledTonalButton(
+                    onClick = onSwitchToSeedr,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = RelayColors.CyanSoft,
+                        contentColor = RelayColors.Cyan
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                ) {
+                    Text("Slow or stuck? Switch to Seedr Cloud (≤ 2 GB)", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }
@@ -576,17 +612,19 @@ internal fun AddTorrentDialog(
     defaultThreshold: Int,
     defaultChunkMb: Int,
     defaultDeleteChunks: Boolean,
+    seedrConnected: Boolean = false,
     onRefreshChannels: () -> Unit,
     onCreateChannel: (String) -> Unit,
     onPickTorrentUri: suspend (Uri) -> String?,
     onExtractTorrentName: suspend (String, Boolean) -> String? = { _, _ -> null },
     onLookupBookCovers: suspend (String, String) -> CoverMatchResult = { _, _ -> CoverMatchResult(emptyList()) },
     onDismiss: () -> Unit,
-    onConfirm: (String, Boolean, Long, Int, Int, Boolean, PendingTransferDraft?) -> Unit
+    onConfirm: (String, Boolean, Long, Int, Int, Boolean, PendingTransferDraft?, String) -> Unit
 ) {
     val context = LocalContext.current
     var sourceUri by remember(initialSourceUri) { mutableStateOf(initialSourceUri) }
     var isTorrentFile by remember(initialIsTorrentFile) { mutableStateOf(initialIsTorrentFile) }
+    var selectedEngine by remember { mutableStateOf(TorrentTaskEntity.ENGINE_TORRENT) }
     var parsedFileLabel by remember(initialSourceUri, initialIsTorrentFile) {
         mutableStateOf<String?>(null)
     }
@@ -1135,6 +1173,52 @@ internal fun AddTorrentDialog(
                 }
             }
 
+            // Download Engine selector (Direct P2P always default)
+            Surface(
+                color = RelayColors.SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Download Engine",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = RelayColors.TextPrimary
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        RelayPillChip(
+                            label = "Direct P2P",
+                            selected = selectedEngine == TorrentTaskEntity.ENGINE_TORRENT,
+                            onClick = { selectedEngine = TorrentTaskEntity.ENGINE_TORRENT }
+                        )
+                        RelayPillChip(
+                            label = "Seedr (≤ 2 GB)",
+                            selected = selectedEngine == TorrentTaskEntity.ENGINE_SEEDR,
+                            onClick = {
+                                if (seedrConnected) {
+                                    selectedEngine = TorrentTaskEntity.ENGINE_SEEDR
+                                }
+                            }
+                        )
+                    }
+                    Text(
+                        text = when {
+                            !seedrConnected -> "Connect a free Seedr account in Settings to use cloud fetching for slow torrents (≤ 2 GB)."
+                            selectedEngine == TorrentTaskEntity.ENGINE_SEEDR -> "Fetches on Seedr cloud servers first, streams to Telegram, then frees your 2 GB slot."
+                            else -> "Direct peer-to-peer sequential download (default, no size limit)."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextTertiary
+                    )
+                }
+            }
+
             Button(
                 enabled = sourceUri.isNotBlank() && selectedChatId != null,
                 shape = CircleShape,
@@ -1168,7 +1252,8 @@ internal fun AddTorrentDialog(
                         threshold.roundToInt(),
                         chunkMb.roundToInt(),
                         deleteChunks,
-                        draftToSave
+                        draftToSave,
+                        selectedEngine
                     )
                 },
                 modifier = Modifier

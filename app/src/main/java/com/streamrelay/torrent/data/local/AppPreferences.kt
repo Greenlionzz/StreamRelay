@@ -42,13 +42,24 @@ data class UserPrefs(
     val autoPlayNextInSeries: Boolean = true,
     val yearlyBookGoal: Int = DEFAULT_YEARLY_BOOK_GOAL,
     val dailyMinutesGoal: Int = DEFAULT_DAILY_MINUTES_GOAL,
-    val lastBackupAt: Long = 0L
+    val lastBackupAt: Long = 0L,
+    val seedrAccessToken: String = "",
+    val seedrRefreshToken: String = "",
+    val seedrSpaceMaxBytes: Long = DEFAULT_SEEDR_FREE_LIMIT_BYTES,
+    val seedrSpaceUsedBytes: Long = 0L,
+    val seedrAutoDelete: Boolean = true
 ) {
     val hasCredentials: Boolean
         get() = apiId > 0 && apiHash.isNotBlank()
 
     val hasGistSync: Boolean
         get() = gistToken.isNotBlank()
+
+    val hasSeedr: Boolean
+        get() = seedrAccessToken.isNotBlank()
+
+    val seedrAvailableBytes: Long
+        get() = (seedrSpaceMaxBytes - seedrSpaceUsedBytes).coerceAtLeast(0L)
 
     companion object {
         const val DEFAULT_ABB_URL = "https://audiobookbay.lu"
@@ -62,6 +73,7 @@ data class UserPrefs(
         const val DEFAULT_SLEEP_REWIND_SEC = 30
         const val DEFAULT_YEARLY_BOOK_GOAL = 12
         const val DEFAULT_DAILY_MINUTES_GOAL = 30
+        const val DEFAULT_SEEDR_FREE_LIMIT_BYTES = 2L * 1024L * 1024L * 1024L
     }
 }
 
@@ -98,7 +110,12 @@ class AppPreferences(private val context: Context) {
             autoPlayNextInSeries = data[KEY_AUTO_PLAY_SERIES] ?: true,
             yearlyBookGoal = (data[KEY_YEARLY_BOOK_GOAL] ?: UserPrefs.DEFAULT_YEARLY_BOOK_GOAL).coerceIn(1, 365),
             dailyMinutesGoal = (data[KEY_DAILY_MINUTES_GOAL] ?: UserPrefs.DEFAULT_DAILY_MINUTES_GOAL).coerceIn(5, 480),
-            lastBackupAt = data[KEY_LAST_BACKUP_AT] ?: 0L
+            lastBackupAt = data[KEY_LAST_BACKUP_AT] ?: 0L,
+            seedrAccessToken = data[KEY_SEEDR_ACCESS_TOKEN].orEmpty(),
+            seedrRefreshToken = data[KEY_SEEDR_REFRESH_TOKEN].orEmpty(),
+            seedrSpaceMaxBytes = data[KEY_SEEDR_SPACE_MAX] ?: UserPrefs.DEFAULT_SEEDR_FREE_LIMIT_BYTES,
+            seedrSpaceUsedBytes = data[KEY_SEEDR_SPACE_USED] ?: 0L,
+            seedrAutoDelete = data[KEY_SEEDR_AUTO_DELETE] ?: true
         )
     }
 
@@ -212,6 +229,32 @@ class AppPreferences(private val context: Context) {
         context.streamRelayStore.edit { it[KEY_VOLUME_BOOST] = enabled }
     }
 
+    suspend fun saveSeedrAuth(accessToken: String, refreshToken: String = "") {
+        context.streamRelayStore.edit {
+            it[KEY_SEEDR_ACCESS_TOKEN] = accessToken.trim()
+            it[KEY_SEEDR_REFRESH_TOKEN] = refreshToken.trim()
+        }
+    }
+
+    suspend fun updateSeedrQuota(spaceMaxBytes: Long, spaceUsedBytes: Long) {
+        context.streamRelayStore.edit {
+            if (spaceMaxBytes > 0L) it[KEY_SEEDR_SPACE_MAX] = spaceMaxBytes
+            it[KEY_SEEDR_SPACE_USED] = spaceUsedBytes.coerceAtLeast(0L)
+        }
+    }
+
+    suspend fun saveSeedrAutoDelete(enabled: Boolean) {
+        context.streamRelayStore.edit { it[KEY_SEEDR_AUTO_DELETE] = enabled }
+    }
+
+    suspend fun clearSeedrAuth() {
+        context.streamRelayStore.edit {
+            it[KEY_SEEDR_ACCESS_TOKEN] = ""
+            it[KEY_SEEDR_REFRESH_TOKEN] = ""
+            it[KEY_SEEDR_SPACE_USED] = 0L
+        }
+    }
+
     private companion object {
         val KEY_API_ID = intPreferencesKey("api_id")
         val KEY_API_HASH = stringPreferencesKey("api_hash")
@@ -243,5 +286,10 @@ class AppPreferences(private val context: Context) {
         val KEY_YEARLY_BOOK_GOAL = intPreferencesKey("yearly_book_goal")
         val KEY_DAILY_MINUTES_GOAL = intPreferencesKey("daily_minutes_goal")
         val KEY_LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
+        val KEY_SEEDR_ACCESS_TOKEN = stringPreferencesKey("seedr_access_token")
+        val KEY_SEEDR_REFRESH_TOKEN = stringPreferencesKey("seedr_refresh_token")
+        val KEY_SEEDR_SPACE_MAX = longPreferencesKey("seedr_space_max_bytes")
+        val KEY_SEEDR_SPACE_USED = longPreferencesKey("seedr_space_used_bytes")
+        val KEY_SEEDR_AUTO_DELETE = booleanPreferencesKey("seedr_auto_delete")
     }
 }

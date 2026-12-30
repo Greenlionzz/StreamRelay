@@ -46,6 +46,7 @@ interface TelegramClient {
         requestFileRange(fileId, offset, limit)
     suspend fun readFilePart(fileId: Int, offset: Long, count: Long): ByteArray = ByteArray(0)
     suspend fun cancelFileDownload(fileId: Int) = Unit
+    suspend fun invalidateLocalFileCache(fileId: Int) = Unit
     fun fileUpdates(fileId: Int): Flow<TelegramFileInfo> = kotlinx.coroutines.flow.emptyFlow()
 }
 

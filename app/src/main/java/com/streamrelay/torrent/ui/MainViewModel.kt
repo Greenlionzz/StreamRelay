@@ -10,6 +10,11 @@ import com.streamrelay.torrent.core.discover.CoverMatchResult
 import com.streamrelay.torrent.core.discover.TorrentTitleParser
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
+import com.streamrelay.torrent.core.seedr.RoutingTorrentEngine
+import com.streamrelay.torrent.core.seedr.SEEDR_FREE_LIMIT_BYTES
+import com.streamrelay.torrent.core.seedr.SeedrClient
+import com.streamrelay.torrent.core.seedr.SeedrDeviceCode
+import com.streamrelay.torrent.core.seedr.SeedrTokenPollResult
 import com.streamrelay.torrent.core.service.TorrentPipelineService
 import com.streamrelay.torrent.core.sync.GistSyncManager
 import com.streamrelay.torrent.core.telegram.TelegramAuthState
@@ -28,12 +33,15 @@ import com.streamrelay.torrent.ui.discover.PendingTransferDraft
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,7 +56,9 @@ data class MainUiState(
     val refreshingChannels: Boolean = false,
     val syncingGist: Boolean = false,
     val pendingSourceUri: String? = null,
-    val pendingIsTorrentFile: Boolean = false
+    val pendingIsTorrentFile: Boolean = false,
+    val seedrDeviceCode: SeedrDeviceCode? = null,
+    val seedrConnecting: Boolean = false
 )
 
 class MainViewModel(
@@ -61,13 +71,18 @@ class MainViewModel(
     private val appPreferences: AppPreferences,
     private val gistSyncManager: GistSyncManager,
     private val bookCoverLookup: BookCoverLookup,
-    private val backupManager: BackupManager
+    private val backupManager: BackupManager,
+    private val seedrClient: SeedrClient,
+    private val routingEngine: RoutingTorrentEngine
 ) : AndroidViewModel(app) {
 
     private val transientError = MutableStateFlow<String?>(null)
     private val refreshing = MutableStateFlow(false)
     private val syncingGist = MutableStateFlow(false)
     private val pendingIntentSource = MutableStateFlow<Pair<String, Boolean>?>(null)
+    private val seedrDeviceCode = MutableStateFlow<SeedrDeviceCode?>(null)
+    private val seedrConnecting = MutableStateFlow(false)
+    private var seedrAuthJob: Job? = null
 
     private val baseState = combine(
         telegramClient.authState,
@@ -95,20 +110,24 @@ class MainViewModel(
         }
     }
 
+    private val seedrFlow = combine(seedrDeviceCode, seedrConnecting) { code, busy -> code to busy }
+
     val uiState: StateFlow<MainUiState> = combine(
         baseState,
         taskCoversFlow,
         transientError,
-        refreshing,
-        combine(syncingGist, pendingIntentSource) { gist, pending -> gist to pending }
-    ) { base, covers, err, isRefreshing, (isGistSyncing, pending) ->
+        combine(refreshing, syncingGist, pendingIntentSource) { r, g, p -> Triple(r, g, p) },
+        seedrFlow
+    ) { base, covers, err, (isRefreshing, isGistSyncing, pending), (sCode, sBusy) ->
         base.copy(
             taskCovers = covers,
             errorBanner = err,
             refreshingChannels = isRefreshing,
             syncingGist = isGistSyncing,
             pendingSourceUri = pending?.first,
-            pendingIsTorrentFile = pending?.second ?: false
+            pendingIsTorrentFile = pending?.second ?: false,
+            seedrDeviceCode = sCode,
+            seedrConnecting = sBusy
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
 
@@ -357,7 +376,8 @@ class MainViewModel(
         thresholdPercent: Int,
         chunkSizeMb: Int,
         deleteChunksAfterUpload: Boolean,
-        linkedBook: PendingTransferDraft? = null
+        linkedBook: PendingTransferDraft? = null,
+        engineType: String = TorrentTaskEntity.ENGINE_TORRENT
     ) = viewModelScope.launch {
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
@@ -370,6 +390,14 @@ class MainViewModel(
             TorrentTitleParser.extractInfoHashFromMagnet(sourceUri)
         } else {
             null
+        }
+
+        if (engineType == TorrentTaskEntity.ENGINE_SEEDR) {
+            val prefs = appPreferences.prefs.first()
+            if (!prefs.hasSeedr) {
+                transientError.value = "Connect your Seedr account in Settings first."
+                return@launch
+            }
         }
 
         appPreferences.saveDefaultChat(targetChatId)
@@ -388,7 +416,8 @@ class MainViewModel(
             deleteChunksAfterUpload = deleteChunksAfterUpload,
             status = TorrentPipelineStatus.FETCHING_METADATA.name,
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            engineType = engineType
         )
         torrentTaskDao.upsert(task)
 
@@ -411,6 +440,92 @@ class MainViewModel(
         }
 
         TorrentPipelineService.start(app, id)
+    }
+
+    fun startSeedrDeviceAuth() {
+        seedrAuthJob?.cancel()
+        seedrConnecting.value = true
+        seedrAuthJob = viewModelScope.launch {
+            runCatching {
+                val code = seedrClient.requestDeviceCode()
+                seedrDeviceCode.value = code
+                val deadline = System.currentTimeMillis() + code.expiresInSeconds * 1000L
+                val intervalMs = code.intervalSeconds.coerceAtLeast(3) * 1000L
+                while (isActive && System.currentTimeMillis() < deadline) {
+                    delay(intervalMs)
+                    when (val poll = seedrClient.pollDeviceToken(code.deviceCode)) {
+                        is SeedrTokenPollResult.Pending -> continue
+                        is SeedrTokenPollResult.Authorized -> {
+                            appPreferences.saveSeedrAuth(poll.accessToken, poll.refreshToken)
+                            seedrDeviceCode.value = null
+                            seedrConnecting.value = false
+                            refreshSeedrQuota()
+                            transientError.value = "Seedr connected"
+                            return@launch
+                        }
+                        is SeedrTokenPollResult.Error -> {
+                            seedrDeviceCode.value = null
+                            seedrConnecting.value = false
+                            transientError.value = "Seedr sign-in failed: ${poll.message}"
+                            return@launch
+                        }
+                    }
+                }
+                seedrDeviceCode.value = null
+                seedrConnecting.value = false
+                transientError.value = "Seedr code expired. Please try again."
+            }.onFailure { err ->
+                seedrDeviceCode.value = null
+                seedrConnecting.value = false
+                transientError.value = err.message ?: "Failed to connect Seedr"
+            }
+        }
+    }
+
+    fun cancelSeedrDeviceAuth() {
+        seedrAuthJob?.cancel()
+        seedrAuthJob = null
+        seedrDeviceCode.value = null
+        seedrConnecting.value = false
+    }
+
+    fun refreshSeedrQuota() = viewModelScope.launch(Dispatchers.IO) {
+        val token = appPreferences.prefs.first().seedrAccessToken
+        if (token.isBlank()) return@launch
+        runCatching {
+            val root = seedrClient.getRootFolder(token)
+            appPreferences.updateSeedrQuota(root.spaceMaxBytes, root.spaceUsedBytes)
+        }.onFailure { err ->
+            transientError.value = err.message ?: "Could not check Seedr quota"
+        }
+    }
+
+    fun saveSeedrAutoDelete(enabled: Boolean) = viewModelScope.launch {
+        appPreferences.saveSeedrAutoDelete(enabled)
+    }
+
+    fun disconnectSeedr() = viewModelScope.launch {
+        cancelSeedrDeviceAuth()
+        appPreferences.clearSeedrAuth()
+        transientError.value = "Seedr disconnected"
+    }
+
+    fun switchTaskToSeedr(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        val prefs = appPreferences.prefs.first()
+        if (!prefs.hasSeedr) {
+            transientError.value = "Connect your Seedr account in Settings first."
+            return@launch
+        }
+        val task = torrentTaskDao.byId(id) ?: return@launch
+        if (task.totalSizeBytes > SEEDR_FREE_LIMIT_BYTES && prefs.seedrSpaceMaxBytes <= SEEDR_FREE_LIMIT_BYTES) {
+            transientError.value = "File exceeds Seedr free tier's 2 GB limit. Keep using Direct P2P."
+            return@launch
+        }
+        TorrentPipelineService.pause(app, id)
+        delay(300L)
+        routingEngine.setRoute(id, TorrentTaskEntity.ENGINE_SEEDR)
+        torrentTaskDao.updateEngineType(id, TorrentTaskEntity.ENGINE_SEEDR, System.currentTimeMillis())
+        TorrentPipelineService.resume(app, id)
     }
 
     suspend fun extractTorrentName(sourceUri: String, isTorrentFile: Boolean): String? =

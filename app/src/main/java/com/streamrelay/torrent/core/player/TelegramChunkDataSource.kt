@@ -177,15 +177,31 @@ class TelegramChunkByteReader(
         val safeCount = minOf(count, (effectiveSize - offset).coerceAtLeast(0L))
         if (safeCount <= 0L) return ByteArray(0)
 
+        val prefetchLimit = minOf(maxOf(safeCount, readAheadBytes), (effectiveSize - offset).coerceAtLeast(0L))
         if (current == null || !current.hasRange(offset, safeCount)) {
-            val prefetchLimit = minOf(maxOf(safeCount, readAheadBytes), (effectiveSize - offset).coerceAtLeast(0L))
             val requested = telegramClient.requestFileRangeOrThrow(fileId, offset, prefetchLimit)
             if (requested == null || !requested.hasRange(offset, safeCount)) {
                 awaitRange(fileId, offset, safeCount)
             }
         }
 
-        return telegramClient.readFilePart(fileId, offset, safeCount)
+        return try {
+            telegramClient.readFilePart(fileId, offset, safeCount)
+        } catch (e: Exception) {
+            if (!isStaleCacheError(e.message)) throw e
+            CrashLogger.info(TAG, "Recovering stale TDLib cache for fileId=$fileId offset=$offset: ${e.message}")
+            telegramClient.invalidateLocalFileCache(fileId)
+            val retried = telegramClient.requestFileRangeOrThrow(fileId, offset, prefetchLimit)
+            if (retried == null || !retried.hasRange(offset, safeCount)) {
+                awaitRange(fileId, offset, safeCount)
+            }
+            telegramClient.readFilePart(fileId, offset, safeCount)
+        }
+    }
+
+    private fun isStaleCacheError(message: String?): Boolean {
+        val m = message?.lowercase().orEmpty()
+        return m.contains("not in cache") || m.contains("can't open") || m.contains("no such file")
     }
 
     private suspend fun awaitRange(fileId: Int, offset: Long, needed: Long) {
@@ -206,6 +222,7 @@ class TelegramChunkByteReader(
     }
 
     companion object {
+        private const val TAG = "TelegramChunkByteReader"
         const val DEFAULT_READ_AHEAD_BYTES = 2L * 1024L * 1024L
         const val DEFAULT_WAIT_TIMEOUT_MS = 30_000L
         const val DEFAULT_BLOCK_SIZE = 256 * 1024
