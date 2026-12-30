@@ -250,4 +250,65 @@ class SeedrClientTest {
         assertNotNull(rejection)
         assertTrue(rejection!!.contains("Full torrent"))
     }
+
+    @Test
+    fun `excludes active torrent self-reservation without hiding other items`() {
+        val twoGb = SEEDR_FREE_LIMIT_BYTES
+        val onePointEightGb = 1800L * 1024L * 1024L
+        val halfGb = 500L * 1024L * 1024L
+
+        // Empty account, 1.8 GB active torrent already reserved in space_used -> must pass!
+        val selfOnlyRoot = SeedrFolderContents(
+            folderId = 0L,
+            name = "root",
+            spaceMaxBytes = twoGb,
+            spaceUsedBytes = onePointEightGb,
+            torrents = listOf(SeedrTorrentItem(id = 7L, name = "Big Book", sizeBytes = onePointEightGb, progressPercent = 0.0, hash = "abc")),
+            folders = emptyList(),
+            files = emptyList()
+        )
+        val effSelfOnly = SeedrEngine.effectiveSpaceUsedExcludingSelf(
+            root = selfOnlyRoot,
+            selfTorrentId = 7L,
+            selfSizeBytes = onePointEightGb
+        )
+        assertEquals(0L, effSelfOnly)
+        assertNull(SeedrEngine.checkFreeLimit(onePointEightGb, selfOnlyRoot.spaceMaxBytes, effSelfOnly))
+
+        // Over 2 GB torrent must still be rejected even when excluded from space_used
+        val overLimit = twoGb + 100L * 1024L * 1024L
+        val overRoot = selfOnlyRoot.copy(
+            spaceUsedBytes = twoGb,
+            torrents = listOf(SeedrTorrentItem(id = 7L, name = "Too Big", sizeBytes = overLimit, progressPercent = 0.0, hash = "abc"))
+        )
+        val effOver = SeedrEngine.effectiveSpaceUsedExcludingSelf(overRoot, selfTorrentId = 7L, selfSizeBytes = overLimit)
+        assertNotNull(SeedrEngine.checkFreeLimit(overLimit, overRoot.spaceMaxBytes, effOver))
+
+        // Existing 500 MB folder + 1.8 GB active torrent (even when Seedr caps space_used at 2 GB or counts partial 200 MB) -> must reject
+        val partialUsed = halfGb + 200L * 1024L * 1024L
+        val sharedRoot = SeedrFolderContents(
+            folderId = 0L,
+            name = "root",
+            spaceMaxBytes = twoGb,
+            spaceUsedBytes = partialUsed,
+            torrents = listOf(SeedrTorrentItem(id = 7L, name = "Big Book", sizeBytes = onePointEightGb, progressPercent = 10.0, hash = "abc")),
+            folders = listOf(SeedrFolderItem(id = 12L, name = "Old Book", sizeBytes = halfGb)),
+            files = emptyList()
+        )
+        val effShared = SeedrEngine.effectiveSpaceUsedExcludingSelf(sharedRoot, selfTorrentId = 7L, selfSizeBytes = onePointEightGb)
+        assertEquals(halfGb, effShared)
+        assertNotNull(SeedrEngine.checkFreeLimit(onePointEightGb, sharedRoot.spaceMaxBytes, effShared))
+    }
+
+    @Test
+    fun `deleteItems reports HTTP and JSON failures accurately`() = runBlocking {
+        val okClient = SeedrClient { 200 to """{"result":true}""" }
+        assertTrue(okClient.deleteItems("tok", listOf(SeedrDeleteEntry("torrent", 1L))))
+
+        val falseClient = SeedrClient { 200 to """{"result":false}""" }
+        assertFalse(falseClient.deleteItems("tok", listOf(SeedrDeleteEntry("torrent", 1L))))
+
+        val httpFailClient = SeedrClient { 500 to "Server Error" }
+        assertFalse(httpFailClient.deleteItems("tok", listOf(SeedrDeleteEntry("torrent", 1L))))
+    }
 }

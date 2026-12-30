@@ -225,9 +225,9 @@ class SeedrClient(
                 ?: throw IOException(obj["error"].asStringSafe() ?: "Seedr returned no download URL")
         }
 
-    suspend fun deleteItems(accessToken: String, items: List<SeedrDeleteEntry>) {
-        if (items.isEmpty()) return
-        withContext(Dispatchers.IO) {
+    suspend fun deleteItems(accessToken: String, items: List<SeedrDeleteEntry>): Boolean {
+        if (items.isEmpty()) return true
+        return withContext(Dispatchers.IO) {
             val form = FormBody.Builder()
                 .add("access_token", accessToken)
                 .add("func", "delete")
@@ -237,7 +237,16 @@ class SeedrClient(
                 .url(RESOURCE_URL)
                 .post(form)
                 .build()
-            runCatching { execute(req) }
+            runCatching {
+                val (code, body) = execute(req)
+                if (code !in 200..299) return@runCatching false
+                val parsed = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                    ?: return@runCatching true
+                val resultBool = parsed["result"].asBoolSafe()
+                val resultStr = parsed["result"].asStringSafe()
+                val failed = resultBool == false || resultStr.equals("false", ignoreCase = true)
+                !failed
+            }.getOrDefault(false)
         }
     }
 

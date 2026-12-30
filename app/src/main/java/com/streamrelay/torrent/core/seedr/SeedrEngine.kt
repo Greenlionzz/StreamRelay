@@ -146,7 +146,7 @@ class SeedrEngine(
                 return
             }
 
-            // 1. Check account quota before adding (free accounts cap at 2 GB).
+            // 1. Check account quota and match any already-existing torrent/folder for this task.
             val rootBefore = seedrClient.getRootFolder(token)
             appPreferences.updateSeedrQuota(rootBefore.spaceMaxBytes, rootBefore.spaceUsedBytes)
             val effectiveMax = minOf(rootBefore.spaceMaxBytes, SEEDR_FREE_LIMIT_BYTES)
@@ -156,28 +156,52 @@ class SeedrEngine(
                 rootBefore.availableBytes
             }
 
-            val knownTotal = stateFlow.value.totalSizeBytes
-            if (knownTotal > 0L) {
-                val rejection = checkFreeLimit(knownTotal, rootBefore.spaceMaxBytes, rootBefore.spaceUsedBytes)
-                if (rejection != null) {
-                    fail(stateFlow, rejection)
-                    return
-                }
-            }
-
-            // 2. Match an already-existing folder/torrent in Seedr before re-adding on resume.
+            // 2. Match an already-existing folder/torrent in Seedr before quota checks or re-adding on resume.
             val knownFolderIdsBefore = rootBefore.folders.map { it.id }.toSet()
             var targetFolderId = task.seedrFolderId
             var targetTorrentId = task.seedrTorrentId
             var targetTitle = stateFlow.value.name
+            var matchedExistingTorrent = targetTorrentId?.let { id ->
+                rootBefore.torrents.firstOrNull { it.id == id }
+            }
+            var matchedExistingFolder = targetFolderId?.let { id ->
+                rootBefore.folders.firstOrNull { it.id == id }
+            }
 
-            if (targetFolderId == null && targetTorrentId == null && task.infoHash != null) {
-                val existingTorrent = rootBefore.torrents.firstOrNull {
+            if (matchedExistingTorrent == null && matchedExistingFolder == null && task.infoHash != null) {
+                matchedExistingTorrent = rootBefore.torrents.firstOrNull {
                     it.hash?.equals(task.infoHash, ignoreCase = true) == true
                 }
-                if (existingTorrent != null) {
-                    targetTorrentId = existingTorrent.id
-                    targetTitle = existingTorrent.name
+                if (matchedExistingTorrent != null) {
+                    targetTorrentId = matchedExistingTorrent.id
+                    targetTitle = matchedExistingTorrent.name.ifBlank { targetTitle }
+                }
+            }
+            if (matchedExistingTorrent == null && matchedExistingFolder == null && targetTitle.isNotBlank()) {
+                matchedExistingFolder = rootBefore.folders.firstOrNull {
+                    it.name.equals(targetTitle, ignoreCase = true)
+                }
+                if (matchedExistingFolder != null) {
+                    targetFolderId = matchedExistingFolder.id
+                }
+            }
+
+            val knownTotal = stateFlow.value.totalSizeBytes
+            if (knownTotal > 0L) {
+                val effectiveUsedBefore = effectiveSpaceUsedExcludingSelf(
+                    root = rootBefore,
+                    selfTorrentId = matchedExistingTorrent?.id ?: targetTorrentId,
+                    selfFolderId = matchedExistingFolder?.id ?: targetFolderId,
+                    selfSizeBytes = maxOf(
+                        knownTotal,
+                        matchedExistingTorrent?.sizeBytes ?: 0L,
+                        matchedExistingFolder?.sizeBytes ?: 0L
+                    )
+                )
+                val rejection = checkFreeLimit(knownTotal, rootBefore.spaceMaxBytes, effectiveUsedBefore)
+                if (rejection != null) {
+                    fail(stateFlow, rejection)
+                    return
                 }
             }
 
@@ -219,9 +243,22 @@ class SeedrEngine(
 
                 if (activeTorrent != null) {
                     if (activeTorrent.sizeBytes > 0L) {
-                        val rejection = checkFreeLimit(activeTorrent.sizeBytes, root.spaceMaxBytes, root.spaceUsedBytes)
+                        // Seedr counts active/queued torrents in space_used immediately; exclude this torrent's own reservation.
+                        val effectiveUsed = effectiveSpaceUsedExcludingSelf(
+                            root = root,
+                            selfTorrentId = activeTorrent.id,
+                            selfSizeBytes = activeTorrent.sizeBytes
+                        )
+                        val rejection = checkFreeLimit(activeTorrent.sizeBytes, root.spaceMaxBytes, effectiveUsed)
                         if (rejection != null) {
-                            seedrClient.deleteItems(token, listOf(SeedrDeleteEntry("torrent", activeTorrent.id)))
+                            val deleted = seedrClient.deleteItems(token, listOf(SeedrDeleteEntry("torrent", activeTorrent.id)))
+                            if (!deleted) {
+                                CrashLogger.error(TAG, "Failed to delete over-limit Seedr torrent id=${activeTorrent.id}")
+                            }
+                            runCatching {
+                                val refreshed = seedrClient.getRootFolder(token)
+                                appPreferences.updateSeedrQuota(refreshed.spaceMaxBytes, refreshed.spaceUsedBytes)
+                            }
                             fail(stateFlow, rejection)
                             return
                         }
@@ -434,7 +471,10 @@ class SeedrEngine(
         }
         if (toDelete.isNotEmpty()) {
             CrashLogger.info(TAG, "Cleaning up ${toDelete.size} Seedr item(s) for task=${task.request.taskId}")
-            seedrClient.deleteItems(token, toDelete)
+            val deleted = seedrClient.deleteItems(token, toDelete)
+            if (!deleted) {
+                CrashLogger.error(TAG, "Seedr cleanup delete returned failure for task=${task.request.taskId}")
+            }
             runCatching {
                 val root = seedrClient.getRootFolder(token)
                 appPreferences.updateSeedrQuota(root.spaceMaxBytes, root.spaceUsedBytes)
@@ -467,6 +507,30 @@ class SeedrEngine(
         private const val POLL_INTERVAL_MS = 3_000L
 
         private val AUDIO_EXTS = setOf("m4b", "mp3", "m4a", "flac", "ogg", "opus", "aac", "wav", "wma")
+
+        /**
+         * Returns Seedr `space_used` excluding the reservation attributed to this task's own
+         * active torrent/folder, without ever under-counting other items on the account.
+         */
+        internal fun effectiveSpaceUsedExcludingSelf(
+            root: SeedrFolderContents,
+            selfTorrentId: Long? = null,
+            selfFolderId: Long? = null,
+            selfFileIds: Set<Long> = emptySet(),
+            selfSizeBytes: Long = 0L
+        ): Long {
+            if (selfTorrentId == null && selfFolderId == null && selfFileIds.isEmpty()) {
+                return root.spaceUsedBytes
+            }
+            val cap = selfSizeBytes.coerceAtLeast(0L)
+            if (cap == 0L) return root.spaceUsedBytes
+            val otherItemsSum =
+                root.torrents.filter { it.id != selfTorrentId }.sumOf { it.sizeBytes } +
+                    root.folders.filter { it.id != selfFolderId }.sumOf { it.sizeBytes } +
+                    root.files.filter { it.id !in selfFileIds }.sumOf { it.sizeBytes }
+            val selfReserved = (root.spaceUsedBytes - otherItemsSum).coerceIn(0L, cap)
+            return (root.spaceUsedBytes - selfReserved).coerceAtLeast(0L)
+        }
 
         /** Returns error message if [sizeBytes] exceeds Seedr's free 2 GB limit or available space. */
         internal fun checkFreeLimit(
