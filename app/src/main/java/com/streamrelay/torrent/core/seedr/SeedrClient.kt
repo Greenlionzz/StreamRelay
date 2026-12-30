@@ -169,15 +169,16 @@ class SeedrClient(
                 .add("access_token", accessToken)
                 .add("func", "add_torrent")
                 .add("torrent_magnet", magnetUri.trim())
-                .add("folder_id", "-1")
+                .add("folder_id", ROOT_FOLDER_ID)
                 .build()
             val req = Request.Builder()
                 .url(RESOURCE_URL)
+                .header("Accept", "application/json")
                 .post(form)
                 .build()
             val (code, body) = execute(req)
             if (code == 401) throw SeedrAuthExpiredException("Seedr session expired. Reconnect in Settings.")
-            if (code !in 200..299) throw IOException("Seedr add magnet failed (HTTP $code)")
+            if (code !in 200..299) throw IOException("Seedr add magnet failed (HTTP $code${formatErrorSuffix(body)})")
             parseAddResult(body)
         }
 
@@ -187,7 +188,7 @@ class SeedrClient(
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("access_token", accessToken)
                 .addFormDataPart("func", "add_torrent")
-                .addFormDataPart("folder_id", "-1")
+                .addFormDataPart("folder_id", ROOT_FOLDER_ID)
                 .addFormDataPart(
                     "torrent_file",
                     torrentFile.name,
@@ -196,11 +197,12 @@ class SeedrClient(
                 .build()
             val req = Request.Builder()
                 .url(RESOURCE_URL)
+                .header("Accept", "application/json")
                 .post(multipart)
                 .build()
             val (code, body) = execute(req)
             if (code == 401) throw SeedrAuthExpiredException("Seedr session expired. Reconnect in Settings.")
-            if (code !in 200..299) throw IOException("Seedr add torrent failed (HTTP $code)")
+            if (code !in 200..299) throw IOException("Seedr add torrent failed (HTTP $code${formatErrorSuffix(body)})")
             parseAddResult(body)
         }
 
@@ -364,21 +366,24 @@ class SeedrClient(
 
     internal fun parseAddResult(body: String): SeedrAddResult {
         val obj = json.parseToJsonElement(body).jsonObject
-        val resultVal = obj["result"]?.jsonPrimitive?.contentOrNull
-        val ok = obj["result"]?.jsonPrimitive?.booleanOrNull == true ||
+        val resultVal = (obj["result"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        val ok = (obj["result"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull == true ||
             resultVal.equals("true", ignoreCase = true) ||
+            resultVal.equals("success", ignoreCase = true) ||
+            (obj["code"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull == 200 ||
             obj["user_torrent_id"] != null
         val error = if (!ok) {
-            obj["error"]?.jsonPrimitive?.contentOrNull
-                ?: resultVal?.takeIf { it != "false" }
+            (obj["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                ?: (obj["reason_phrase"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                ?: resultVal?.takeIf { !it.equals("false", ignoreCase = true) }
                 ?: "Seedr rejected the torrent"
         } else {
             null
         }
         return SeedrAddResult(
-            torrentId = obj["user_torrent_id"]?.jsonPrimitive?.longOrNull,
-            title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            infoHash = obj["torrent_hash"]?.jsonPrimitive?.contentOrNull?.lowercase(),
+            torrentId = (obj["user_torrent_id"] as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull,
+            title = (obj["title"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty(),
+            infoHash = (obj["torrent_hash"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.lowercase(),
             error = error
         )
     }
@@ -457,6 +462,19 @@ class SeedrClient(
         }
     }
 
+    private fun formatErrorSuffix(body: String): String {
+        val trimmed = body.trim()
+        if (trimmed.isBlank()) return ""
+        val parsed = runCatching {
+            val obj = json.parseToJsonElement(trimmed).jsonObject
+            (obj["error_description"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                ?: (obj["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                ?: (obj["reason_phrase"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        }.getOrNull()
+        val detail = (parsed ?: trimmed.replace(Regex("\\s+"), " ")).take(120).trim()
+        return if (detail.isNotBlank()) ": $detail" else ""
+    }
+
     class SeedrAuthExpiredException(message: String) : IOException(message)
 
     companion object {
@@ -468,6 +486,7 @@ class SeedrClient(
         const val DEFAULT_VERIFY_URL = "https://www.seedr.cc/devices"
         const val CLIENT_ID = "seedr_xbmc"
         const val REFRESH_CLIENT_ID = "seedr_chrome"
+        const val ROOT_FOLDER_ID = "0"
 
         internal fun buildDeviceCodeUrl(): String =
             DEVICE_CODE_URL.toHttpUrl().newBuilder()

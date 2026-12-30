@@ -129,6 +129,26 @@ class SeedrClientTest {
     }
 
     @Test
+    fun `addMagnet sends root folder_id 0 and parses V2 add responses`() = runBlocking {
+        var capturedBody = ""
+        val addClient = SeedrClient { req ->
+            capturedBody = Buffer().also { req.body!!.writeTo(it) }.readUtf8()
+            200 to """{"result":"success","user_torrent_id":42,"title":"Project Hail Mary"}"""
+        }
+        val res = addClient.addMagnet("tok-1", "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+        assertNull(res.error)
+        assertEquals(42L, res.torrentId)
+        assertTrue(capturedBody.contains("folder_id=0"))
+        assertFalse(capturedBody.contains("folder_id=-1"))
+
+        val codeOk = client.parseAddResult("""{"code":200,"title":"Dune"}""")
+        assertNull(codeOk.error)
+
+        val reasonErr = client.parseAddResult("""{"result":false,"reason_phrase":"not_enough_space_added_to_wishlist"}""")
+        assertEquals("not_enough_space_added_to_wishlist", reasonErr.error)
+    }
+
+    @Test
     fun `parses add torrent and folder contents responses`() {
         val addOk = client.parseAddResult("""{"result":true,"user_torrent_id":99,"title":"Dune","torrent_hash":"AABB"}""")
         assertNull(addOk.error)
