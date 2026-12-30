@@ -371,6 +371,7 @@ fun StreamRelayAppNav(
                                     showAddDialog = true
                                 }
                             },
+                            onLookupBookInfo = discoverViewModel::lookupBookInfo,
                             onPlayBook = { book ->
                                 libraryViewModel.playBook(book, null, null)
                                 openPlayer()
@@ -426,6 +427,7 @@ fun StreamRelayAppNav(
                             onClearHistory = libraryViewModel::clearListenHistory,
                             onFetchChapters = libraryViewModel::fetchChaptersForBook,
                             onSaveChapters = libraryViewModel::saveChapters,
+                            onLookupBookInfo = libraryViewModel::lookupBookInfo,
                             onLookupRichMetadata = libraryViewModel::lookupRichMetadata,
                             onSaveBookMetadata = libraryViewModel::saveBookMetadata,
                             onCreateCollection = { name -> libraryViewModel.createCollection(name) },

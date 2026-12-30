@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.streamrelay.torrent.core.discover.AudnexusClient
 import com.streamrelay.torrent.core.discover.BookCoverLookup
+import com.streamrelay.torrent.core.discover.BookInfoResult
 import com.streamrelay.torrent.core.discover.RichBookMetadata
 import com.streamrelay.torrent.core.library.FacetGroup
 import com.streamrelay.torrent.core.library.LibraryOrganizer
@@ -354,6 +355,11 @@ class LibraryViewModel(
             gistSyncManager.scheduleAutoSync()
             message.value = "Chapters saved (${cleaned.size})"
         }
+    }
+
+    suspend fun lookupBookInfo(title: String, author: String, asin: String? = null): BookInfoResult? {
+        val region = runCatching { appPreferences.prefs.first().discoverCountry }.getOrDefault("us")
+        return audnexusClient.fetchFullBookInfo(title = title, author = author, asin = asin, region = region)
     }
 
     suspend fun lookupRichMetadata(title: String, author: String): List<RichBookMetadata> =

@@ -1,5 +1,6 @@
 package com.streamrelay.torrent.core.discover
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -80,5 +81,95 @@ class AudnexusClientTest {
         assertEquals(12_000L, chapters[1].startMs)
         assertEquals(612_000L, chapters[1].endMs)
         assertTrue(chapters.all { it.trackIndex == 0 })
+    }
+
+    @Test
+    fun `parses audible ratings, reviews, and open library fallback with caching`() = runBlocking {
+        var calls = 0
+        val fakeClient = AudnexusClient { url ->
+            calls++
+            when {
+                url.contains("/catalog/products/B00NYBQKFQ/reviews") -> """
+                    {
+                      "customer_reviews": [
+                        {
+                          "title": "Unforgettable",
+                          "author_name": "Sara",
+                          "body": "<p>Incredible story and narration.</p>",
+                          "ratings": {"overall_rating": 5, "performance_rating": 5, "story_rating": 5},
+                          "submission_date": "2020-05-10T12:00:00Z"
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                url.contains("/catalog/products/B00NYBQKFQ") -> """
+                    {
+                      "product": {
+                        "asin": "B00NYBQKFQ",
+                        "title": "The Nightingale",
+                        "authors": [{"name": "Kristin Hannah"}],
+                        "narrators": [{"name": "Polly Stone"}],
+                        "publisher_name": "Macmillan Audio",
+                        "language": "english",
+                        "format_type": "unabridged",
+                        "runtime_length_min": 1057,
+                        "release_date": "2015-02-03",
+                        "publisher_summary": "<p>France, 1939.</p>",
+                        "rating": {
+                          "num_reviews": 13234,
+                          "overall_distribution": {
+                            "average_rating": 4.84,
+                            "num_ratings": 123271,
+                            "num_five_star_ratings": 108050,
+                            "num_four_star_ratings": 12064,
+                            "num_three_star_ratings": 2170,
+                            "num_two_star_ratings": 563,
+                            "num_one_star_ratings": 424
+                          },
+                          "performance_distribution": {"average_rating": 4.85},
+                          "story_distribution": {"average_rating": 4.82}
+                        }
+                      }
+                    }
+                """.trimIndent()
+                url.contains("openlibrary.org/search.json") -> """
+                    {
+                      "docs": [
+                        {
+                          "title": "The Nightingale",
+                          "ratings_average": 4.49,
+                          "ratings_count": 49,
+                          "first_publish_year": 2015,
+                          "number_of_pages_median": 560,
+                          "subject": ["Historical fiction", "Sisters", "France"]
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                else -> "{}"
+            }
+        }
+
+        val info = fakeClient.fetchFullBookInfo("The Nightingale", "Kristin Hannah", asin = "B00NYBQKFQ")
+        assertNotNull(info)
+        assertEquals("Macmillan Audio", info!!.publisher)
+        assertEquals("English", info.language)
+        assertEquals("Unabridged", info.formatType)
+        assertEquals(1057, info.runtimeMinutes)
+        assertEquals(4.84, info.rating!!.overallAverage, 0.01)
+        assertEquals(4.85, info.rating.performanceAverage!!, 0.01)
+        assertEquals(4.82, info.rating.storyAverage!!, 0.01)
+        assertEquals(123271, info.rating.numRatings)
+        assertEquals(1, info.reviews.size)
+        assertEquals("Sara", info.reviews[0].authorName)
+        assertEquals("2020-05-10", info.reviews[0].submissionDate)
+        assertEquals(560, info.pagesMedian)
+        assertEquals(3, info.subjects.size)
+
+        // Second lookup should hit in-memory cache without making new HTTP requests.
+        val callsBefore = calls
+        val cached = fakeClient.fetchFullBookInfo("The Nightingale", "Kristin Hannah", asin = "B00NYBQKFQ")
+        assertEquals(info, cached)
+        assertEquals(callsBefore, calls)
     }
 }

@@ -77,6 +77,8 @@ import com.streamrelay.torrent.core.sources.SourceSearchBundle
 import com.streamrelay.torrent.data.local.AudiobookEntity
 import com.streamrelay.torrent.ui.library.formatTimestamp
 import com.streamrelay.torrent.ui.theme.CoverImage
+import com.streamrelay.torrent.core.discover.BookInfoResult
+import com.streamrelay.torrent.ui.components.BookInfoSheet
 import com.streamrelay.torrent.ui.theme.GlassBorder
 import com.streamrelay.torrent.ui.theme.LocalFloatingBottomInset
 import com.streamrelay.torrent.ui.theme.RelayBadgePill
@@ -104,6 +106,7 @@ fun DiscoverScreen(
     onFindMagnet: (String, String, DiscoverBook?) -> Unit,
     onDismissSources: () -> Unit,
     onSelectSourceResult: (SourceResult) -> Unit,
+    onLookupBookInfo: suspend (String, String, String?) -> BookInfoResult? = { _, _, _ -> null },
     onPlayBook: (AudiobookEntity) -> Unit = {},
     onDismissContinue: (AudiobookEntity) -> Unit = {},
     onShowMessage: (String) -> Unit,
@@ -120,6 +123,7 @@ fun DiscoverScreen(
         if (state.sourceBundle == null) {
             BookDetailSheet(
                 book = book,
+                onLookupBookInfo = onLookupBookInfo,
                 onDismiss = onDismissBook,
                 onSaveWantToRead = { onSaveWantToRead(book) },
                 onFindMagnet = { onFindMagnet(book.title, book.author, book) }
@@ -803,80 +807,24 @@ private fun RankedDiscoverBookCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BookDetailSheet(
     book: DiscoverBook,
+    onLookupBookInfo: suspend (String, String, String?) -> BookInfoResult?,
     onDismiss: () -> Unit,
     onSaveWantToRead: () -> Unit,
     onFindMagnet: () -> Unit
 ) {
-    RelayBottomSheet(onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                CoverImage(
-                    url = book.coverUrl,
-                    contentDescription = book.title,
-                    cornerRadius = 16.dp,
-                    iconSize = 36.dp,
-                    showBorder = false,
-                    modifier = Modifier.size(116.dp)
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = book.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = RelayColors.TextPrimary,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (book.author.isNotBlank()) {
-                        Text(
-                            text = book.author,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = RelayColors.Amber
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        book.genre?.takeIf { it.isNotBlank() }?.let { RelayBadgePill(it) }
-                        book.releaseDate?.takeIf { it.isNotBlank() }?.let { RelayBadgePill(it) }
-                    }
-                }
-            }
-
-            if (!book.summary.isNullOrBlank()) {
-                Surface(
-                    color = RelayColors.SurfaceCard,
-                    border = GlassBorder,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = book.summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = RelayColors.TextSecondary,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            }
-
+    BookInfoSheet(
+        title = book.title,
+        author = book.author,
+        coverUrl = book.coverUrl,
+        genre = book.genre,
+        releaseDate = book.releaseDate,
+        summary = book.summary,
+        onLookupBookInfo = onLookupBookInfo,
+        onDismiss = onDismiss,
+        primaryActions = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -912,9 +860,8 @@ private fun BookDetailSheet(
                     Text("Find Magnet", maxLines = 1)
                 }
             }
-            Spacer(Modifier.height(8.dp))
         }
-    }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

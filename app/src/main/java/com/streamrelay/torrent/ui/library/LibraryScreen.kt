@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
@@ -120,6 +121,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import com.streamrelay.torrent.core.discover.BookInfoResult
 import com.streamrelay.torrent.core.discover.RichBookMetadata
 import com.streamrelay.torrent.core.player.AudioChapter
 import com.streamrelay.torrent.core.player.AudioTrack
@@ -134,6 +136,7 @@ import com.streamrelay.torrent.data.local.ListenEventEntity
 import com.streamrelay.torrent.ui.ByteFormat
 import com.streamrelay.torrent.ui.SkipBackGlyph
 import com.streamrelay.torrent.ui.SkipForwardGlyph
+import com.streamrelay.torrent.ui.components.BookInfoSheet
 import com.streamrelay.torrent.ui.theme.CoverImage
 import com.streamrelay.torrent.ui.theme.GlassBorder
 import com.streamrelay.torrent.ui.theme.LocalFloatingBottomInset
@@ -202,6 +205,7 @@ fun LibraryScreen(
     onClearHistory: () -> Unit = {},
     onFetchChapters: (AudiobookEntity, String?) -> Unit = { _, _ -> },
     onSaveChapters: (String, List<AudioChapter>) -> Unit = { _, _ -> },
+    onLookupBookInfo: suspend (String, String, String?) -> BookInfoResult? = { _, _, _ -> null },
     onLookupRichMetadata: suspend (String, String) -> List<RichBookMetadata> = { _, _ -> emptyList() },
     onSaveBookMetadata: (String, String, String, String, String?, Float?, Int?, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
     onCreateCollection: (String) -> Unit = {},
@@ -220,6 +224,7 @@ fun LibraryScreen(
     var showBookmarkSheet by remember { mutableStateOf(false) }
     var showStatsSheet by remember { mutableStateOf(false) }
     var bookPendingDelete by remember { mutableStateOf<AudiobookEntity?>(null) }
+    var bookForInfo by remember { mutableStateOf<AudiobookEntity?>(null) }
     var bookForActions by remember { mutableStateOf<AudiobookEntity?>(null) }
     var bookForMetadata by remember { mutableStateOf<AudiobookEntity?>(null) }
     var bookForChapters by remember { mutableStateOf<AudiobookEntity?>(null) }
@@ -262,6 +267,104 @@ fun LibraryScreen(
             dailyMinutesGoal = state.dailyMinutesGoal,
             onUpdateGoals = onSaveGoals,
             onDismiss = { showStatsSheet = false }
+        )
+    }
+
+    bookForInfo?.let { target ->
+        val latest = state.booksById[target.id] ?: target
+        val seriesLabel = latest.seriesName?.takeIf { it.isNotBlank() }?.let { s ->
+            val idx = latest.seriesIndex
+            if (idx != null) {
+                val formatted = if (idx % 1f == 0f) idx.toInt().toString() else idx.toString()
+                "$s #$formatted"
+            } else {
+                s
+            }
+        }
+        val progressFraction = when {
+            latest.shelf == AudiobookEntity.SHELF_FINISHED -> 1f
+            latest.durationMs > 0L -> (latest.positionMs.toFloat() / latest.durationMs.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+        val progressPct = (progressFraction * 100f).toInt().coerceIn(0, 100)
+        val hasProgress = latest.durationMs > 0L || latest.positionMs > 0L
+        val progressLabel = when {
+            latest.shelf == AudiobookEntity.SHELF_FINISHED -> "Finished · 100%"
+            hasProgress -> "$progressPct% · ${formatTimestamp(latest.positionMs)}"
+            else -> null
+        }
+        BookInfoSheet(
+            title = latest.title,
+            author = latest.author,
+            coverUrl = latest.coverUrl,
+            genre = latest.genre,
+            releaseDate = latest.releaseYear?.toString(),
+            summary = latest.summary,
+            narrator = latest.narrator,
+            seriesLabel = seriesLabel,
+            asin = latest.asin,
+            progressFraction = if (hasProgress || latest.shelf == AudiobookEntity.SHELF_FINISHED) progressFraction else null,
+            progressLabel = progressLabel,
+            onLookupBookInfo = onLookupBookInfo,
+            onDismiss = { bookForInfo = null },
+            primaryActions = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            bookForInfo = null
+                            bookForActions = latest
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = RelayColors.SurfaceHigh,
+                            contentColor = RelayColors.TextPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Options", maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            bookForInfo = null
+                            if (latest.hasPlayableAudio) {
+                                onPlayBook(latest, null, null)
+                            } else {
+                                onFindMagnet(latest)
+                            }
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RelayColors.Amber,
+                            contentColor = RelayColors.OnAmber
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (latest.hasPlayableAudio) Icons.Filled.PlayArrow else Icons.Filled.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                !latest.hasPlayableAudio -> "Find Magnet"
+                                latest.positionMs > 0L && latest.shelf != AudiobookEntity.SHELF_FINISHED -> "Continue"
+                                else -> "Play"
+                            },
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         )
     }
 
@@ -893,13 +996,7 @@ fun LibraryScreen(
                         items(visibleBooks, key = { it.id }) { book ->
                             VyseCoverGridItem(
                                 book = book,
-                                onClick = {
-                                    if (book.hasPlayableAudio) {
-                                        onPlayBook(book, null, null)
-                                    } else {
-                                        onFindMagnet(book)
-                                    }
-                                },
+                                onClick = { bookForInfo = book },
                                 onMoreClick = { bookForActions = book },
                                 modifier = Modifier.animateItem(
                                     fadeInSpec = tween(RelayMotion.StateMs, easing = RelayMotion.EaseOut),

@@ -2,6 +2,8 @@ package com.streamrelay.torrent.ui.discover
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.streamrelay.torrent.core.discover.AudnexusClient
+import com.streamrelay.torrent.core.discover.BookInfoResult
 import com.streamrelay.torrent.core.discover.DiscoverBook
 import com.streamrelay.torrent.core.discover.DiscoverRepository
 import com.streamrelay.torrent.core.sources.SourceResult
@@ -44,7 +46,8 @@ class DiscoverViewModel(
     private val discoverRepository: DiscoverRepository,
     private val sourceSearchManager: SourceSearchManager,
     private val audiobookDao: AudiobookDao,
-    private val appPreferences: AppPreferences
+    private val appPreferences: AppPreferences,
+    private val audnexusClient: AudnexusClient
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(DiscoverUiState())
@@ -111,6 +114,11 @@ class DiscoverViewModel(
 
     fun dismissBookDetail() {
         _state.update { it.copy(selectedBook = null) }
+    }
+
+    suspend fun lookupBookInfo(title: String, author: String, asin: String? = null): BookInfoResult? {
+        val region = runCatching { appPreferences.prefs.first().discoverCountry }.getOrDefault("us")
+        return audnexusClient.fetchFullBookInfo(title = title, author = author, asin = asin, region = region)
     }
 
     fun saveToWantToRead(book: DiscoverBook) {
