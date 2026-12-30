@@ -105,7 +105,8 @@ data class MetadataEnrichment(
     val releaseYear: Int? = null,
     val asin: String? = null,
     val chaptersJson: String? = null,
-    val queueOrder: Int? = null
+    val queueOrder: Int? = null,
+    val preferRemote: Boolean = false
 )
 
 data class MergeOutcome(
@@ -249,8 +250,77 @@ object GistSyncMerge {
                 val localTs = localSynced.updatedAt
                 val remoteTs = matchedRemote.updatedAt
 
-                // Fill missing cover/author/summary/genre/series/chapters on whichever side is missing it.
-                val localNeedsMeta = (book.coverUrl.isNullOrBlank() && !matchedRemote.coverUrl.isNullOrBlank()) ||
+                val remoteIsNewer = remoteTs > localTs + TIMESTAMP_TOLERANCE_MS
+                val localIsNewer = localTs > remoteTs + TIMESTAMP_TOLERANCE_MS
+                val localLooksRawChannelSync = book.author.isBlank() && matchedRemote.author.isNotBlank()
+
+                val mergedTitle = when {
+                    remoteIsNewer -> matchedRemote.title.ifBlank { localSynced.title }
+                    localIsNewer -> localSynced.title.ifBlank { matchedRemote.title }
+                    localLooksRawChannelSync -> matchedRemote.title.ifBlank { localSynced.title }
+                    else -> localSynced.title.ifBlank { matchedRemote.title }
+                }
+                val mergedCover = when {
+                    remoteIsNewer -> matchedRemote.coverUrl ?: localSynced.coverUrl
+                    localIsNewer -> localSynced.coverUrl ?: matchedRemote.coverUrl
+                    else -> localSynced.coverUrl ?: matchedRemote.coverUrl
+                }
+                val mergedAuthor = when {
+                    remoteIsNewer -> matchedRemote.author.ifBlank { localSynced.author }
+                    localIsNewer -> localSynced.author.ifBlank { matchedRemote.author }
+                    else -> localSynced.author.ifBlank { matchedRemote.author }
+                }
+                val mergedSummary = when {
+                    remoteIsNewer -> matchedRemote.summary ?: localSynced.summary
+                    else -> localSynced.summary ?: matchedRemote.summary
+                }
+                val mergedGenre = when {
+                    remoteIsNewer -> matchedRemote.genre ?: localSynced.genre
+                    else -> localSynced.genre ?: matchedRemote.genre
+                }
+                val mergedNarrator = when {
+                    remoteIsNewer -> matchedRemote.narrator.ifBlank { localSynced.narrator }
+                    else -> localSynced.narrator.ifBlank { matchedRemote.narrator }
+                }
+                val mergedSeries = when {
+                    remoteIsNewer -> matchedRemote.seriesName ?: localSynced.seriesName
+                    else -> localSynced.seriesName ?: matchedRemote.seriesName
+                }
+                val mergedSeriesIdx = when {
+                    remoteIsNewer -> matchedRemote.seriesIndex ?: localSynced.seriesIndex
+                    else -> localSynced.seriesIndex ?: matchedRemote.seriesIndex
+                }
+                val mergedYear = when {
+                    remoteIsNewer -> matchedRemote.releaseYear ?: localSynced.releaseYear
+                    else -> localSynced.releaseYear ?: matchedRemote.releaseYear
+                }
+                val mergedAsin = when {
+                    remoteIsNewer -> matchedRemote.asin ?: localSynced.asin
+                    else -> localSynced.asin ?: matchedRemote.asin
+                }
+                val mergedChapters = if (remoteIsNewer && matchedRemote.chaptersJson.isNotBlank() && matchedRemote.chaptersJson != "[]") {
+                    matchedRemote.chaptersJson
+                } else if (localSynced.chaptersJson.isNotBlank() && localSynced.chaptersJson != "[]") {
+                    localSynced.chaptersJson
+                } else {
+                    matchedRemote.chaptersJson
+                }
+                val mergedInfoHash = matchedRemote.infoHash ?: localSynced.infoHash
+                val mergedTaskId = matchedRemote.taskId ?: localSynced.taskId
+
+                val localMetaDiffers = (remoteIsNewer || localLooksRawChannelSync) && (
+                    (mergedTitle.isNotBlank() && mergedTitle != book.title) ||
+                        (mergedAuthor.isNotBlank() && mergedAuthor != book.author) ||
+                        (mergedCover != null && mergedCover != book.coverUrl) ||
+                        (mergedSummary != null && mergedSummary != book.summary) ||
+                        (mergedGenre != null && mergedGenre != book.genre) ||
+                        (mergedNarrator.isNotBlank() && mergedNarrator != book.narrator) ||
+                        (mergedSeries != null && mergedSeries != book.seriesName) ||
+                        (mergedSeriesIdx != null && mergedSeriesIdx != book.seriesIndex) ||
+                        (mergedYear != null && mergedYear != book.releaseYear) ||
+                        (mergedAsin != null && mergedAsin != book.asin)
+                    )
+                val localMissingMeta = (book.coverUrl.isNullOrBlank() && !matchedRemote.coverUrl.isNullOrBlank()) ||
                     (book.author.isBlank() && matchedRemote.author.isNotBlank()) ||
                     (book.summary.isNullOrBlank() && !matchedRemote.summary.isNullOrBlank()) ||
                     (book.genre.isNullOrBlank() && !matchedRemote.genre.isNullOrBlank()) ||
@@ -259,21 +329,23 @@ object GistSyncMerge {
                     (book.asin.isNullOrBlank() && !matchedRemote.asin.isNullOrBlank()) ||
                     ((book.chaptersJson.isBlank() || book.chaptersJson == "[]") &&
                         matchedRemote.chaptersJson.isNotBlank() && matchedRemote.chaptersJson != "[]")
-                if (localNeedsMeta) {
+                if (localMetaDiffers || localMissingMeta) {
+                    val preferRemoteMeta = remoteIsNewer || localLooksRawChannelSync
                     metadataUpdates.add(
                         MetadataEnrichment(
                             bookId = book.id,
-                            title = if (book.title.isBlank() && matchedRemote.title.isNotBlank()) matchedRemote.title else "",
-                            author = matchedRemote.author,
-                            coverUrl = matchedRemote.coverUrl,
-                            summary = matchedRemote.summary,
-                            genre = matchedRemote.genre,
-                            narrator = matchedRemote.narrator,
-                            seriesName = matchedRemote.seriesName,
-                            seriesIndex = matchedRemote.seriesIndex,
-                            releaseYear = matchedRemote.releaseYear,
-                            asin = matchedRemote.asin,
-                            chaptersJson = matchedRemote.chaptersJson.takeIf { it.isNotBlank() && it != "[]" }
+                            title = if (preferRemoteMeta) mergedTitle else if (book.title.isBlank()) matchedRemote.title else "",
+                            author = if (preferRemoteMeta) mergedAuthor else matchedRemote.author,
+                            coverUrl = if (preferRemoteMeta) mergedCover else matchedRemote.coverUrl,
+                            summary = if (preferRemoteMeta) mergedSummary else matchedRemote.summary,
+                            genre = if (preferRemoteMeta) mergedGenre else matchedRemote.genre,
+                            narrator = if (preferRemoteMeta) mergedNarrator else matchedRemote.narrator,
+                            seriesName = if (preferRemoteMeta) mergedSeries else matchedRemote.seriesName,
+                            seriesIndex = if (preferRemoteMeta) mergedSeriesIdx else matchedRemote.seriesIndex,
+                            releaseYear = if (preferRemoteMeta) mergedYear else matchedRemote.releaseYear,
+                            asin = if (preferRemoteMeta) mergedAsin else matchedRemote.asin,
+                            chaptersJson = matchedRemote.chaptersJson.takeIf { it.isNotBlank() && it != "[]" },
+                            preferRemote = preferRemoteMeta
                         )
                     )
                 }
@@ -291,35 +363,15 @@ object GistSyncMerge {
                     shouldPush = true
                 }
 
-                val mergedCover = when {
-                    remoteTs > localTs + TIMESTAMP_TOLERANCE_MS -> matchedRemote.coverUrl ?: localSynced.coverUrl
-                    localTs > remoteTs + TIMESTAMP_TOLERANCE_MS -> localSynced.coverUrl ?: matchedRemote.coverUrl
-                    else -> localSynced.coverUrl ?: matchedRemote.coverUrl
-                }
-                val mergedAuthor = localSynced.author.ifBlank { matchedRemote.author }
-                val mergedSummary = localSynced.summary ?: matchedRemote.summary
-                val mergedGenre = localSynced.genre ?: matchedRemote.genre
-                val mergedNarrator = localSynced.narrator.ifBlank { matchedRemote.narrator }
-                val mergedSeries = localSynced.seriesName ?: matchedRemote.seriesName
-                val mergedSeriesIdx = localSynced.seriesIndex ?: matchedRemote.seriesIndex
-                val mergedYear = localSynced.releaseYear ?: matchedRemote.releaseYear
-                val mergedAsin = localSynced.asin ?: matchedRemote.asin
-                val mergedChapters = if (localSynced.chaptersJson.isNotBlank() && localSynced.chaptersJson != "[]") {
-                    localSynced.chaptersJson
-                } else {
-                    matchedRemote.chaptersJson
-                }
-                val mergedInfoHash = matchedRemote.infoHash ?: localSynced.infoHash
-                val mergedTaskId = matchedRemote.taskId ?: localSynced.taskId
-
                 when {
-                    remoteTs > localTs + TIMESTAMP_TOLERANCE_MS -> {
+                    remoteIsNewer -> {
                         localUpdates.add(book to matchedRemote)
                         mergedItems.add(
                             matchedRemote.copy(
                                 matchKey = localSynced.matchKey,
                                 infoHash = mergedInfoHash,
                                 taskId = mergedTaskId,
+                                title = mergedTitle,
                                 author = mergedAuthor,
                                 coverUrl = mergedCover,
                                 summary = mergedSummary,
@@ -333,12 +385,13 @@ object GistSyncMerge {
                             )
                         )
                     }
-                    localTs > remoteTs + TIMESTAMP_TOLERANCE_MS -> {
+                    localIsNewer -> {
                         shouldPush = true
                         mergedItems.add(
                             localSynced.copy(
                                 infoHash = mergedInfoHash,
                                 taskId = mergedTaskId,
+                                title = mergedTitle,
                                 author = mergedAuthor,
                                 coverUrl = mergedCover,
                                 summary = mergedSummary,
@@ -369,6 +422,7 @@ object GistSyncMerge {
                                 matchKey = localSynced.matchKey,
                                 infoHash = mergedInfoHash,
                                 taskId = mergedTaskId,
+                                title = mergedTitle,
                                 author = mergedAuthor,
                                 coverUrl = mergedCover,
                                 summary = mergedSummary,
@@ -655,23 +709,39 @@ class GistSyncManager(
                     )
                 )
             }
-            // Apply missing cover/author/narrator/series/chapters metadata from remote (preserves exact tablet metadata).
+            // Apply remote metadata updates (replaces auto-guessed filename/cover when remote is newer or curated).
             for (meta in outcome.metadataUpdates) {
                 val existing = audiobookDao.byId(meta.bookId)
                 if (existing != null) {
-                    audiobookDao.updateBookMetadata(
-                        id = existing.id,
-                        title = existing.title.ifBlank { meta.title },
-                        author = existing.author.ifBlank { meta.author },
-                        narrator = existing.narrator.ifBlank { meta.narrator },
-                        seriesName = existing.seriesName ?: meta.seriesName,
-                        seriesIndex = existing.seriesIndex ?: meta.seriesIndex,
-                        releaseYear = existing.releaseYear ?: meta.releaseYear,
-                        genre = existing.genre ?: meta.genre,
-                        summary = existing.summary ?: meta.summary,
-                        coverUrl = existing.coverUrl ?: meta.coverUrl,
-                        asin = existing.asin ?: meta.asin
-                    )
+                    if (meta.preferRemote) {
+                        audiobookDao.updateBookMetadata(
+                            id = existing.id,
+                            title = meta.title.ifBlank { existing.title },
+                            author = meta.author.ifBlank { existing.author },
+                            narrator = meta.narrator.ifBlank { existing.narrator },
+                            seriesName = meta.seriesName ?: existing.seriesName,
+                            seriesIndex = meta.seriesIndex ?: existing.seriesIndex,
+                            releaseYear = meta.releaseYear ?: existing.releaseYear,
+                            genre = meta.genre ?: existing.genre,
+                            summary = meta.summary ?: existing.summary,
+                            coverUrl = meta.coverUrl ?: existing.coverUrl,
+                            asin = meta.asin ?: existing.asin
+                        )
+                    } else {
+                        audiobookDao.updateBookMetadata(
+                            id = existing.id,
+                            title = existing.title.ifBlank { meta.title },
+                            author = existing.author.ifBlank { meta.author },
+                            narrator = existing.narrator.ifBlank { meta.narrator },
+                            seriesName = existing.seriesName ?: meta.seriesName,
+                            seriesIndex = existing.seriesIndex ?: meta.seriesIndex,
+                            releaseYear = existing.releaseYear ?: meta.releaseYear,
+                            genre = existing.genre ?: meta.genre,
+                            summary = existing.summary ?: meta.summary,
+                            coverUrl = existing.coverUrl ?: meta.coverUrl,
+                            asin = existing.asin ?: meta.asin
+                        )
+                    }
                     if ((existing.chaptersJson.isBlank() || existing.chaptersJson == "[]") &&
                         !meta.chaptersJson.isNullOrBlank()
                     ) {

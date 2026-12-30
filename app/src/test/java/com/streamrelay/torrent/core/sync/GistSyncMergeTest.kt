@@ -362,4 +362,49 @@ class GistSyncMergeTest {
         val err = GistSyncManager.mapHttpError(403, "update", """{"message":"Resource not accessible by personal access token"}""")
         assertTrue(err.message!!.contains("Resource not accessible by personal access token"))
     }
+
+    @Test
+    fun `newer remote title cover and author replace wrong auto-guessed local metadata`() {
+        val local = AudiobookEntity(
+            id = "task:abc",
+            title = "Project Hail Mary Unabridged 64k",
+            author = "Wrong Guess",
+            coverUrl = "https://wrong/cover.jpg",
+            infoHash = "deadbeef",
+            taskId = "abc",
+            shelf = AudiobookEntity.SHELF_CHANNEL,
+            tracksJson = "[{\"fileIndex\":0}]",
+            addedAt = 1_000L,
+            lastPlayedAt = null
+        )
+        val remote = GistSyncPayload(
+            updatedAt = 50_000L,
+            items = listOf(
+                SyncedBookProgress(
+                    matchKey = "ih:deadbeef",
+                    infoHash = "deadbeef",
+                    taskId = "abc",
+                    title = "Project Hail Mary",
+                    author = "Andy Weir",
+                    coverUrl = "https://correct/phm.jpg",
+                    shelf = AudiobookEntity.SHELF_NOW_PLAYING,
+                    positionMs = 180_000L,
+                    durationMs = 3_600_000L,
+                    updatedAt = 50_000L
+                )
+            )
+        )
+
+        val outcome = GistSyncMerge.merge(listOf(local), emptyList(), remote, nowMs = 60_000L)
+        assertEquals(1, outcome.localUpdates.size)
+        assertEquals(1, outcome.metadataUpdates.size)
+        val meta = outcome.metadataUpdates.first()
+        assertTrue(meta.preferRemote)
+        assertEquals("Project Hail Mary", meta.title)
+        assertEquals("Andy Weir", meta.author)
+        assertEquals("https://correct/phm.jpg", meta.coverUrl)
+        assertEquals("Project Hail Mary", outcome.mergedPayload.items.first().title)
+        assertEquals("Andy Weir", outcome.mergedPayload.items.first().author)
+        assertEquals("https://correct/phm.jpg", outcome.mergedPayload.items.first().coverUrl)
+    }
 }

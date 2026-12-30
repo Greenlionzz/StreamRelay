@@ -464,6 +464,7 @@ class MainViewModel(
                     addedAt = now
                 )
             )
+            gistSyncManager.scheduleAutoSync(delayMs = 500L)
         }
 
         TorrentPipelineService.start(app, id)

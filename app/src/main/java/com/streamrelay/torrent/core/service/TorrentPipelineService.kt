@@ -21,6 +21,7 @@ import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.player.ChannelLibrarySync
+import com.streamrelay.torrent.core.sync.GistSyncManager
 import com.streamrelay.torrent.core.torrent.TorrentPipelineStatus
 import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.AudiobookDao
@@ -53,6 +54,7 @@ class TorrentPipelineService : LifecycleService() {
     private val audiobookDao: AudiobookDao by inject()
     private val appPreferences: AppPreferences by inject()
     private val bookCoverLookup: BookCoverLookup by inject()
+    private val gistSyncManager: GistSyncManager by inject()
 
     // Dedicated scope so stopSelf() / onDestroy() never cancels an in-flight pause() or cancel().
     private val controlScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -194,6 +196,7 @@ class TorrentPipelineService : LifecycleService() {
                                 if (finalName.isNotBlank() && !PLACEHOLDER_TORRENT_NAMES.contains(finalName)) {
                                     enrichBookCoverIfMissing(taskId, finalName)
                                 }
+                                gistSyncManager.scheduleAutoSync(delayMs = 1_000L)
                             }.onFailure { CrashLogger.error(TAG, "Auto-sync after upload failed", it) }
                         }
                     }
