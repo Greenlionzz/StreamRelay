@@ -3,7 +3,7 @@
 A standalone Android audiobook & podcast player built around a **Torrent-to-Telegram streaming pipeline**. Add a magnet link or `.torrent` file, download it sequentially with `libtorrent4j`, automatically stream completed chunks to your private Telegram channel once the buffering threshold is reached, and listen directly from Telegram with Media3 ExoPlayer.
 
 > **Package:** `com.streamrelay.torrent`  
-> **Current Version:** `2.8.3` (`versionCode = 27`)  
+> **Current Version:** `2.9.4` (`versionCode = 32`)  
 > **Min SDK:** Android 8.0 (`minSdk = 26`) · **Target SDK:** `37`
 
 ---
@@ -11,7 +11,8 @@ A standalone Android audiobook & podcast player built around a **Torrent-to-Tele
 ## Features
 
 ### Torrent-to-Telegram Streaming Pipeline
-- **Sequential downloads** via `libtorrent4j` with DHT, LSD, UPnP/NAT-PMP, fast-resume state persistence, and automatic stall/zero-peer re-announce recovery.
+- **Sequential P2P downloads (default)** via `libtorrent4j` with DHT, LSD, UPnP/NAT-PMP, fast-resume state persistence, and automatic stall/zero-peer re-announce recovery.
+- **Optional Seedr Cloud engine (≤ 2 GB free tier):** Route slow or low-seeder torrents through [Seedr.cc](https://www.seedr.cc) when adding a transfer, or switch an existing task from Direct P2P to Seedr mid-flight. Enforces Seedr's 2 GB free-account cap, streams fetched audio sequentially to Telegram once the 5% buffer threshold is reached, and auto-deletes the Seedr folder after upload (enabled by default).
 - **Early streaming upload:** Begins slicing and uploading fixed-size chunks (default `50 MB`, clamped to Telegram's per-file limit) once contiguous bytes reach `min(threshold% × fileSize, chunkSize)` (default `5%`, configurable).
 - **Resumable transfers:** Completed chunk indices (`fileIndex:chunkIndex`) are persisted in Room. Paused or failed tasks show a one-tap **Resume / Retry** button without re-uploading finished chunks.
 - **Automatic cleanup:** Temporary `.part` chunks are deleted immediately after upload, and the full local torrent directory is wiped once all chunks finish uploading.
@@ -19,7 +20,7 @@ A standalone Android audiobook & podcast player built around a **Torrent-to-Tele
 - **Manual add & metadata enrichment:** Paste a magnet link or pick a `.torrent` file (also handles `magnet:` and `.torrent` intents) with automatic title parsing and cover lookup.
 
 ### Audiobook & Podcast Player
-- **Direct Telegram streaming** via a custom Media3 `DataSource` (`TelegramChunkDataSource`) — no need to download the whole book locally.
+- **Direct Telegram streaming** via a custom Media3 `DataSource` (`TelegramChunkDataSource`) with automatic TDLib cache invalidation/retry on newly uploaded files — no need to download the whole book locally or restart the app after uploading.
 - **Podcast streaming** directly over HTTP/HTTPS via `DefaultDataSource` fallback inside the same player (`All | Torrents | Podcasts` filter, `Newest | Oldest | Unfinished` sort, duration/progress bars, played toggle).
 - **Audiobook controls:** Variable speed, smart rewind after pauses, skip silence, volume boost (`LoudnessEnhancer`), configurable skip-back/forward intervals, and floating mini player with smooth slide-to-expand / slide-down-to-collapse full-screen player.
 - **Sleep timer:** Fixed duration, **End of Chapter**, **End of Next Chapter**, scheduled overnight **Auto Sleep**, and automatic post-sleep rewind.
@@ -46,9 +47,10 @@ Single-module Android app organized with clean separation between engines, data,
 app/src/main/java/com/streamrelay/torrent/
 ├── StreamRelayApp.kt
 ├── di/AppModule.kt                  # Koin dependency graph
-├── data/local/                      # Room v4 DB, entities, DAOs, migrations, DataStore prefs
+├── data/local/                      # Room v5 DB, entities, DAOs, migrations, DataStore prefs
 ├── core/
 │   ├── torrent/                     # Pure contracts, ContiguousByteTracker, LibTorrentEngine
+│   ├── seedr/                       # SeedrClient, SeedrEngine (≤2 GB), RoutingTorrentEngine
 │   ├── telegram/                    # TelegramClient boundary & TdLibTelegramClient
 │   ├── pipeline/                    # TorrentUploadCoordinator & ChunkManifestCodec
 │   ├── player/                      # MediaLibraryService, PlayerController, chapters, sleep timer
@@ -91,7 +93,8 @@ app/src/main/java/com/streamrelay/torrent/
 1. Obtain Telegram API credentials (`api_id` and `api_hash`) from [my.telegram.org](https://my.telegram.org).
 2. Sign in with your phone number in StreamRelay and select or create a **private** Telegram channel for storage.
 3. Configure default upload threshold (default `5%`), chunk size (default `50 MB`), source URLs, auto-sleep timer, and listening goals in **Settings**.
-4. *(Optional)* Add a GitHub Personal Access Token with the `gist` scope in **Settings** to enable cross-device sync.
+4. *(Optional)* Connect your **Seedr.cc** account in **Settings → Seedr Cloud** (your password is exchanged once for an OAuth token and never stored) to accelerate slow torrents under 2 GB.
+5. *(Optional)* Add a GitHub Personal Access Token with the `gist` scope in **Settings** to enable cross-device sync.
 
 ---
 
