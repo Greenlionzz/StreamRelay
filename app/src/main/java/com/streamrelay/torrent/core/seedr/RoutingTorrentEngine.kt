@@ -20,15 +20,22 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 class RoutingTorrentEngine(
     private val torrentEngine: TorrentEngine,
     private val seedrEngine: TorrentEngine,
-    private val torrentTaskDao: TorrentTaskDao
+    private val torrentTaskDao: TorrentTaskDao,
+    private val localFileEngine: TorrentEngine? = null
 ) : TorrentEngine {
 
     private val routeCache = ConcurrentHashMap<String, String>()
 
+    private fun resolveTarget(type: String): TorrentEngine = when (type) {
+        TorrentTaskEntity.ENGINE_SEEDR -> seedrEngine
+        TorrentTaskEntity.ENGINE_LOCAL -> localFileEngine ?: torrentEngine
+        else -> torrentEngine
+    }
+
     private suspend fun engineFor(taskId: String): TorrentEngine {
         val type = routeCache[taskId] ?: (torrentTaskDao.byId(taskId)?.engineType ?: TorrentTaskEntity.ENGINE_TORRENT)
             .also { routeCache[taskId] = it }
-        return if (type == TorrentTaskEntity.ENGINE_SEEDR) seedrEngine else torrentEngine
+        return resolveTarget(type)
     }
 
     /** Clears cached routing when a user switches an existing task from Direct P2P to Seedr. */
@@ -40,8 +47,7 @@ class RoutingTorrentEngine(
         // Always refresh route from DB on start/retry so engine switching takes effect immediately.
         val type = torrentTaskDao.byId(request.taskId)?.engineType ?: TorrentTaskEntity.ENGINE_TORRENT
         routeCache[request.taskId] = type
-        val target = if (type == TorrentTaskEntity.ENGINE_SEEDR) seedrEngine else torrentEngine
-        target.start(request)
+        resolveTarget(type).start(request)
     }
 
     override suspend fun pause(taskId: String) = engineFor(taskId).pause(taskId)
@@ -69,8 +75,7 @@ class RoutingTorrentEngine(
         val cached = routeCache[taskId]
         val type = cached ?: (torrentTaskDao.byId(taskId)?.engineType ?: TorrentTaskEntity.ENGINE_TORRENT)
             .also { routeCache[taskId] = it }
-        val target = if (type == TorrentTaskEntity.ENGINE_SEEDR) seedrEngine else torrentEngine
-        emitAll(target.observeState(taskId))
+        emitAll(resolveTarget(type).observeState(taskId))
     }
 
     override suspend fun resolveFilePath(taskId: String, fileIndex: Int): String? =

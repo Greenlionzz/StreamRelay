@@ -158,10 +158,11 @@ class TorrentUploadCoordinator(
                     checkEarlyExit(task.id, metadataState)?.let { return@coroutineScope it }
                 }
 
-                // SeedrEngine already filters and re-indexes files by selectedFilePaths before emitting metadata.
+                // SeedrEngine and LocalFileEngine already provide the exact final file list indexed from 0.
                 val effectiveSelection = if (
                     selectedIndices.isEmpty() ||
-                    task.engineType == TorrentTaskEntity.ENGINE_SEEDR
+                    task.engineType == TorrentTaskEntity.ENGINE_SEEDR ||
+                    task.engineType == TorrentTaskEntity.ENGINE_LOCAL
                 ) {
                     metadataState.files.map { it.index }.toSet()
                 } else {

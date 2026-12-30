@@ -8,6 +8,8 @@ import com.streamrelay.torrent.core.backup.BackupManager
 import com.streamrelay.torrent.core.discover.BookCoverLookup
 import com.streamrelay.torrent.core.discover.CoverMatchResult
 import com.streamrelay.torrent.core.discover.TorrentTitleParser
+import com.streamrelay.torrent.core.localfile.LocalAudioFileMeta
+import com.streamrelay.torrent.core.localfile.LocalAudioMetadataReader
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.seedr.RoutingTorrentEngine
@@ -467,6 +469,115 @@ class MainViewModel(
             gistSyncManager.scheduleAutoSync(delayMs = 500L)
         }
 
+        TorrentPipelineService.start(app, id)
+    }
+
+    suspend fun inspectLocalAudioFiles(uris: List<Uri>): List<LocalAudioFileMeta> =
+        withContext(Dispatchers.IO) {
+            val metas = uris.mapNotNull { uri ->
+                runCatching { LocalAudioMetadataReader.inspectUri(app, uri) }.getOrNull()
+            }
+            LocalAudioMetadataReader.sortNaturally(metas)
+        }
+
+    fun addLocalAudioFiles(
+        files: List<LocalAudioFileMeta>,
+        targetChatId: Long,
+        chunkSizeMb: Int,
+        deleteStagedAfterUpload: Boolean,
+        linkedBook: PendingTransferDraft?,
+        releaseYear: Int? = null
+    ) = viewModelScope.launch(Dispatchers.IO) {
+        if (files.isEmpty()) {
+            transientError.value = "Select at least one local audio file."
+            return@launch
+        }
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val saveDir = File(app.cacheDir, "torrents/$id").apply { mkdirs() }
+        val sortedFiles = LocalAudioMetadataReader.sortNaturally(files)
+        val copiedPaths = mutableListOf<String>()
+        var totalBytes = 0L
+
+        try {
+            val usedNames = mutableSetOf<String>()
+            sortedFiles.forEachIndexed { idx, meta ->
+                val uri = Uri.parse(meta.uriString)
+                var safeName = LocalAudioMetadataReader.sanitizeFileName(meta.displayName, idx)
+                if (!usedNames.add(safeName.lowercase())) {
+                    val base = safeName.substringBeforeLast('.')
+                    val ext = safeName.substringAfterLast('.', "")
+                    safeName = if (ext.isNotEmpty() && ext != safeName) "${base}_${idx + 1}.$ext" else "${safeName}_${idx + 1}"
+                    usedNames.add(safeName.lowercase())
+                }
+                val outFile = File(saveDir, safeName)
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
+                } ?: error("Cannot read ${meta.displayName}")
+                copiedPaths += outFile.absolutePath
+                totalBytes += outFile.length()
+            }
+        } catch (err: Exception) {
+            runCatching { saveDir.deleteRecursively() }
+            transientError.value = "Failed preparing local file: ${err.message ?: "storage error"}"
+            return@launch
+        }
+
+        val derived = LocalAudioMetadataReader.deriveBookQuery(sortedFiles)
+        val displayTitle = linkedBook?.title?.takeIf { it.isNotBlank() }
+            ?: derived.title.ifBlank { sortedFiles.first().displayName.substringBeforeLast('.') }
+        val resolvedAuthor = linkedBook?.author?.takeIf { it.isNotBlank() } ?: derived.author
+        val resolvedGenre = linkedBook?.genre?.takeIf { it.isNotBlank() } ?: derived.genre
+        val resolvedYear = releaseYear ?: derived.releaseYear
+        val totalDurationMs = sortedFiles.sumOf { it.durationMs }
+
+        appPreferences.saveDefaultChat(targetChatId)
+        appPreferences.saveDefaults(
+            thresholdPercent = appPreferences.prefs.first().defaultThresholdPercent,
+            chunkSizeMb = chunkSizeMb,
+            deleteChunks = deleteStagedAfterUpload
+        )
+
+        val task = TorrentTaskEntity(
+            id = id,
+            sourceUri = copiedPaths.joinToString("\n"),
+            isTorrentFile = false,
+            infoHash = null,
+            name = displayTitle,
+            targetChatId = targetChatId,
+            saveDir = saveDir.absolutePath,
+            thresholdPercent = 1,
+            chunkSizeBytes = chunkSizeMb.toLong().coerceAtLeast(1L) * 1024L * 1024L,
+            deleteChunksAfterUpload = deleteStagedAfterUpload,
+            status = TorrentPipelineStatus.STREAMING.name,
+            totalSizeBytes = totalBytes,
+            downloadedBytes = totalBytes,
+            contiguousBytes = totalBytes,
+            createdAt = now,
+            updatedAt = now,
+            engineType = TorrentTaskEntity.ENGINE_LOCAL
+        )
+        torrentTaskDao.upsert(task)
+
+        audiobookDao.upsert(
+            AudiobookEntity(
+                id = "task:$id",
+                title = displayTitle,
+                author = resolvedAuthor,
+                coverUrl = linkedBook?.coverUrl,
+                summary = linkedBook?.summary,
+                genre = resolvedGenre,
+                releaseYear = resolvedYear,
+                durationMs = totalDurationMs,
+                totalSizeBytes = totalBytes,
+                shelf = AudiobookEntity.SHELF_WANT_TO_READ,
+                sourceChatId = targetChatId,
+                taskId = id,
+                infoHash = null,
+                addedAt = now
+            )
+        )
+        gistSyncManager.scheduleAutoSync(delayMs = 500L)
         TorrentPipelineService.start(app, id)
     }
 

@@ -3,7 +3,7 @@
 A standalone Android audiobook & podcast player built around a **Torrent-to-Telegram streaming pipeline**. Add a magnet link or `.torrent` file, download it sequentially with `libtorrent4j`, automatically stream completed chunks to your private Telegram channel once the buffering threshold is reached, and listen directly from Telegram with Media3 ExoPlayer.
 
 > **Package:** `com.streamrelay.torrent`  
-> **Current Version:** `2.11.2` (`versionCode = 36`)  
+> **Current Version:** `2.12.0` (`versionCode = 37`)  
 > **Min SDK:** Android 8.0 (`minSdk = 26`) · **Target SDK:** `37`
 
 ---

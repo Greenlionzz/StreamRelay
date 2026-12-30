@@ -39,6 +39,7 @@ data class TorrentTaskEntity(
         const val DEFAULT_CHUNK_SIZE_BYTES = 50L * 1024L * 1024L
         const val ENGINE_TORRENT = "TORRENT"
         const val ENGINE_SEEDR = "SEEDR"
+        const val ENGINE_LOCAL = "LOCAL"
     }
 }
 

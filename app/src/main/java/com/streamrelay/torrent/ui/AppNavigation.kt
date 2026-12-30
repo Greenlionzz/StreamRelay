@@ -272,6 +272,22 @@ fun StreamRelayAppNav(
             onExtractTorrentName = mainViewModel::extractTorrentName,
             onLookupBookCovers = mainViewModel::lookupBookCovers,
             onInspectTorrentFiles = mainViewModel::inspectTorrentFiles,
+            onInspectLocalFiles = mainViewModel::inspectLocalAudioFiles,
+            onConfirmLocalFiles = { files, chatId, chunkMb, deleteChunks, resolvedDraft, releaseYear ->
+                showAddDialog = false
+                pendingDraft = null
+                mainViewModel.consumePendingSource()
+                mainViewModel.addLocalAudioFiles(
+                    files = files,
+                    targetChatId = chatId,
+                    chunkSizeMb = chunkMb,
+                    deleteStagedAfterUpload = deleteChunks,
+                    linkedBook = resolvedDraft,
+                    releaseYear = releaseYear
+                )
+                isPlayerExpanded = false
+                currentTab = AppTab.TRANSFERS
+            },
             onDismiss = {
                 showAddDialog = false
                 pendingDraft = null
@@ -514,8 +530,8 @@ fun StreamRelayAppNav(
                                 ) {
                                     RelayEmptyState(
                                         icon = Icons.Filled.SwapVert,
-                                        title = "No active torrent streams",
-                                        subtitle = "Find an audiobook in Discover or tap Add Torrent."
+                                        title = "No active uploads or streams",
+                                        subtitle = "Find a book in Discover or tap Add Book to upload a torrent or local file."
                                     )
                                 }
                             } else {
@@ -726,7 +742,7 @@ fun StreamRelayAppNav(
                                 pressedElevation = 2.dp
                             ),
                             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                            text = { Text("Add Torrent") },
+                            text = { Text("Add Book") },
                             modifier = Modifier.pressFeedback(fabInteraction, pressedScale = 0.96f)
                         )
                     }

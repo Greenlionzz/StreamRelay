@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -85,6 +86,8 @@ import androidx.compose.ui.unit.sp
 import com.streamrelay.torrent.core.discover.CoverMatchResult
 import com.streamrelay.torrent.core.discover.DiscoverBook
 import com.streamrelay.torrent.core.discover.TorrentTitleParser
+import com.streamrelay.torrent.core.localfile.LocalAudioFileMeta
+import com.streamrelay.torrent.core.localfile.LocalAudioMetadataReader
 import com.streamrelay.torrent.core.logging.CrashLogger
 import com.streamrelay.torrent.core.pipeline.PipelineProgress
 import com.streamrelay.torrent.core.seedr.SEEDR_FREE_LIMIT_BYTES
@@ -366,10 +369,12 @@ internal fun TorrentTaskCard(
     val isCompleted = status == TorrentPipelineStatus.COMPLETED
     val dlTrackColor = if (isCompleted) RelayColors.Emerald.copy(alpha = 0.72f) else RelayColors.Amber
     val ulTrackColor = if (isCompleted) RelayColors.Emerald.copy(alpha = 0.72f) else RelayColors.Cyan
-    val statusLabel = if (status == TorrentPipelineStatus.BUFFERING) {
-        "Buffering to ${task.thresholdPercent}%"
-    } else {
-        status.label
+    val statusLabel = when {
+        task.engineType == TorrentTaskEntity.ENGINE_LOCAL &&
+            (status == TorrentPipelineStatus.STREAMING || status == TorrentPipelineStatus.BUFFERING || status == TorrentPipelineStatus.FETCHING_METADATA) ->
+            "Uploading"
+        status == TorrentPipelineStatus.BUFFERING -> "Buffering to ${task.thresholdPercent}%"
+        else -> status.label
     }
     val (pillBg, pillFg) = when (status) {
         TorrentPipelineStatus.COMPLETED -> RelayColors.EmeraldSoft to RelayColors.Emerald
@@ -427,6 +432,12 @@ internal fun TorrentTaskCard(
                                 text = "Seedr",
                                 containerColor = RelayColors.CyanSoft,
                                 contentColor = RelayColors.Cyan
+                            )
+                        } else if (task.engineType == TorrentTaskEntity.ENGINE_LOCAL) {
+                            RelayBadgePill(
+                                text = "Local",
+                                containerColor = RelayColors.AmberSoft,
+                                contentColor = RelayColors.AmberBright
                             )
                         }
                     }
@@ -491,41 +502,43 @@ internal fun TorrentTaskCard(
                 }
             }
 
-            // Torrent Download track
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        "Torrent Download",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RelayColors.TextSecondary
+            if (task.engineType != TorrentTaskEntity.ENGINE_LOCAL) {
+                // Torrent Download track
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "Torrent Download",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RelayColors.TextSecondary
+                        )
+                        val speedText = if (dlSpeed > 0) " · ${ByteFormat.speed(dlSpeed)}" else ""
+                        val peerText = if (peers > 0) " · $peers peers" else ""
+                        Text(
+                            text = "${(dlFraction * 100).toInt()}%$speedText$peerText",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (isCompleted) RelayColors.TextSecondary else RelayColors.Amber
+                        )
+                    }
+                    RelayProgressBar(
+                        progress = dlFraction,
+                        color = dlTrackColor,
+                        height = 6.dp
                     )
-                    val speedText = if (dlSpeed > 0) " · ${ByteFormat.speed(dlSpeed)}" else ""
-                    val peerText = if (peers > 0) " · $peers peers" else ""
+                    val contiguous = maxOf(task.contiguousBytes, live?.contiguousBytes ?: 0L)
+                    val dlSubText = if (!status.isTerminal && contiguous < downloaded) {
+                        "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)} · contiguous ${ByteFormat.bytes(contiguous)}"
+                    } else {
+                        "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)}"
+                    }
                     Text(
-                        text = "${(dlFraction * 100).toInt()}%$speedText$peerText",
+                        text = dlSubText,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = if (isCompleted) RelayColors.TextSecondary else RelayColors.Amber
+                        color = RelayColors.TextTertiary
                     )
                 }
-                RelayProgressBar(
-                    progress = dlFraction,
-                    color = dlTrackColor,
-                    height = 6.dp
-                )
-                val contiguous = maxOf(task.contiguousBytes, live?.contiguousBytes ?: 0L)
-                val dlSubText = if (!status.isTerminal && contiguous < downloaded) {
-                    "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)} · contiguous ${ByteFormat.bytes(contiguous)}"
-                } else {
-                    "${ByteFormat.bytes(downloaded)} / ${ByteFormat.bytes(total)}"
-                }
-                Text(
-                    text = dlSubText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = RelayColors.TextTertiary
-                )
             }
 
             // Telegram Upload track
@@ -551,10 +564,15 @@ internal fun TorrentTaskCard(
                     color = ulTrackColor,
                     height = 6.dp
                 )
-                val triggerText = if (uploaded == 0L && total > 0L && !status.isTerminal) {
+                val triggerText = if (
+                    task.engineType != TorrentTaskEntity.ENGINE_LOCAL &&
+                    uploaded == 0L && total > 0L && !status.isTerminal
+                ) {
                     val byPct = (total * task.thresholdPercent.toLong()) / 100L
                     val trigger = minOf(byPct, task.chunkSizeBytes).coerceAtLeast(1L)
                     " · starts at ${ByteFormat.bytes(trigger)}"
+                } else if (task.engineType == TorrentTaskEntity.ENGINE_LOCAL) {
+                    " · from device storage"
                 } else {
                     ""
                 }
@@ -583,6 +601,7 @@ internal fun TorrentTaskCard(
 
             val canSwitchToSeedr = seedrConnected &&
                 task.engineType != TorrentTaskEntity.ENGINE_SEEDR &&
+                task.engineType != TorrentTaskEntity.ENGINE_LOCAL &&
                 (total <= 0L || total <= SEEDR_FREE_LIMIT_BYTES) &&
                 (status == TorrentPipelineStatus.PAUSED ||
                     status == TorrentPipelineStatus.FAILED ||
@@ -623,12 +642,18 @@ internal fun AddTorrentDialog(
     onExtractTorrentName: suspend (String, Boolean) -> String? = { _, _ -> null },
     onLookupBookCovers: suspend (String, String) -> CoverMatchResult = { _, _ -> CoverMatchResult(emptyList()) },
     onInspectTorrentFiles: suspend (String, Boolean) -> Result<List<TorrentFileInfo>> = { _, _ -> Result.success(emptyList()) },
+    onInspectLocalFiles: suspend (List<Uri>) -> List<LocalAudioFileMeta> = { emptyList() },
+    onConfirmLocalFiles: (List<LocalAudioFileMeta>, Long, Int, Boolean, PendingTransferDraft?, Int?) -> Unit = { _, _, _, _, _, _ -> },
     onDismiss: () -> Unit,
     onConfirm: (String, Boolean, Long, Int, Int, Boolean, PendingTransferDraft?, String, Set<Int>, Set<String>) -> Unit
 ) {
     val context = LocalContext.current
     var sourceUri by remember(initialSourceUri) { mutableStateOf(initialSourceUri) }
     var isTorrentFile by remember(initialIsTorrentFile) { mutableStateOf(initialIsTorrentFile) }
+    var isLocalMode by remember { mutableStateOf(false) }
+    var localFiles by remember { mutableStateOf<List<LocalAudioFileMeta>>(emptyList()) }
+    var localReleaseYear by remember { mutableStateOf<Int?>(null) }
+    var isInspectingLocal by remember { mutableStateOf(false) }
     var selectedEngine by remember { mutableStateOf(TorrentTaskEntity.ENGINE_TORRENT) }
     var parsedFileLabel by remember(initialSourceUri, initialIsTorrentFile) {
         mutableStateOf<String?>(null)
@@ -710,7 +735,8 @@ internal fun AddTorrentDialog(
     }
 
     // Reset inspection when source changes; auto-inspect .torrent files immediately.
-    LaunchedEffect(sourceUri, isTorrentFile) {
+    LaunchedEffect(sourceUri, isTorrentFile, isLocalMode) {
+        if (isLocalMode) return@LaunchedEffect
         val cleaned = sourceUri.trim()
         if (cleaned != inspectedForSource) {
             inspectedFiles = emptyList()
@@ -746,7 +772,8 @@ internal fun AddTorrentDialog(
     }
 
     // Automatically parse title/author & fetch cover when a magnet link (with dn=) or .torrent file is supplied.
-    LaunchedEffect(sourceUri, isTorrentFile) {
+    LaunchedEffect(sourceUri, isTorrentFile, isLocalMode) {
+        if (isLocalMode) return@LaunchedEffect
         val trimmed = sourceUri.trim()
         if (trimmed.isBlank()) {
             parsedFileLabel = null
@@ -831,10 +858,59 @@ internal fun AddTorrentDialog(
             scope.launch {
                 val path = onPickTorrentUri(uri)
                 if (path != null) {
+                    isLocalMode = false
                     isTorrentFile = true
                     userEditedBook = false
                     lastAutoLookupSource = ""
                     sourceUri = path
+                }
+            }
+        }
+    }
+
+    val localAudioPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                isLocalMode = true
+                isInspectingLocal = true
+                coverStatusText = "Reading audio tags…"
+                val inspected = onInspectLocalFiles(uris)
+                isInspectingLocal = false
+                if (inspected.isEmpty()) {
+                    coverStatusText = "Could not read selected file(s)"
+                    return@launch
+                }
+                localFiles = inspected
+                val derived = LocalAudioMetadataReader.deriveBookQuery(inspected)
+                bookTitle = derived.title
+                bookAuthor = derived.author
+                bookGenre = derived.genre
+                localReleaseYear = derived.releaseYear
+                bookCoverUrl = null
+                bookSummary = null
+                coverMatches = emptyList()
+                userEditedBook = false
+
+                if (derived.title.isNotBlank()) {
+                    isFetchingCover = true
+                    coverStatusText = "Fetching book cover & details…"
+                    val result = runCatching {
+                        onLookupBookCovers(derived.title, derived.author)
+                    }.getOrDefault(CoverMatchResult(emptyList()))
+                    isFetchingCover = false
+                    coverMatches = result.matches
+                    coverSourceLabel = result.sourceLabel
+                    val best = result.matches.firstOrNull()
+                    if (best != null) {
+                        applyBookMatch(best)
+                        coverStatusText = result.sourceLabel?.let { "Matched via $it" } ?: "Cover matched"
+                    } else {
+                        coverStatusText = "No cover match — edit title & tap Search"
+                    }
+                } else {
+                    coverStatusText = "Enter a book title & tap Search to fetch cover"
                 }
             }
         }
@@ -850,25 +926,104 @@ internal fun AddTorrentDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "Add Book Torrent",
+                text = if (isLocalMode) "Upload Local Audiobook" else "Add Book",
                 style = MaterialTheme.typography.headlineSmall,
                 color = RelayColors.TextPrimary
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 RelayPillChip(
                     label = "Magnet Link",
-                    selected = !isTorrentFile,
-                    onClick = { isTorrentFile = false }
+                    selected = !isLocalMode && !isTorrentFile,
+                    onClick = {
+                        isLocalMode = false
+                        isTorrentFile = false
+                    }
                 )
                 RelayPillChip(
                     label = ".torrent File",
-                    selected = isTorrentFile,
-                    onClick = { isTorrentFile = true }
+                    selected = !isLocalMode && isTorrentFile,
+                    onClick = {
+                        isLocalMode = false
+                        isTorrentFile = true
+                    }
+                )
+                RelayPillChip(
+                    label = "Local File",
+                    selected = isLocalMode,
+                    onClick = {
+                        isLocalMode = true
+                    }
                 )
             }
 
-            if (isTorrentFile) {
+            if (isLocalMode) {
+                FilledTonalButton(
+                    onClick = { localAudioPicker.launch(arrayOf("audio/*", "*/*")) },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = RelayColors.SurfaceHigh,
+                        contentColor = RelayColors.TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isInspectingLocal) {
+                        CircularProgressIndicator(
+                            color = RelayColors.Amber,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Reading audio files…")
+                    } else {
+                        Icon(Icons.Filled.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (localFiles.isNotEmpty()) "Change audio file(s)" else "Pick audio file(s) (.m4b, .mp3, …)",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (localFiles.isNotEmpty()) {
+                    val totalBytes = remember(localFiles) { localFiles.sumOf { it.sizeBytes } }
+                    Surface(
+                        color = RelayColors.SurfaceCard,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${localFiles.size} ${if (localFiles.size == 1) "file" else "files"} selected · ${formatTorrentSize(totalBytes)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RelayColors.AmberBright
+                            )
+                            localFiles.take(5).forEach { meta ->
+                                Text(
+                                    text = "${meta.displayName} (${formatTorrentSize(meta.sizeBytes)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RelayColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (localFiles.size > 5) {
+                                Text(
+                                    text = "+${localFiles.size - 5} more file(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RelayColors.TextTertiary
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (isTorrentFile) {
                 FilledTonalButton(
                     onClick = { filePicker.launch(arrayOf("application/x-bittorrent", "*/*")) },
                     shape = CircleShape,
@@ -907,6 +1062,7 @@ internal fun AddTorrentDialog(
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val clip = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
                                 if (!clip.isNullOrBlank()) {
+                                    isLocalMode = false
                                     isTorrentFile = false
                                     userEditedBook = false
                                     lastAutoLookupSource = ""
@@ -1179,28 +1335,30 @@ internal fun AddTorrentDialog(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Start upload threshold", style = MaterialTheme.typography.labelMedium)
-                            Text(
-                                "${threshold.roundToInt()}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RelayColors.Amber
+                    if (!isLocalMode) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Start upload threshold", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    "${threshold.roundToInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = RelayColors.Amber
+                                )
+                            }
+                            Slider(
+                                value = threshold,
+                                onValueChange = { threshold = it },
+                                valueRange = 1f..50f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = RelayColors.Amber,
+                                    activeTrackColor = RelayColors.Amber,
+                                    inactiveTrackColor = RelayColors.SurfaceHighest
+                                )
                             )
                         }
-                        Slider(
-                            value = threshold,
-                            onValueChange = { threshold = it },
-                            valueRange = 1f..50f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = RelayColors.Amber,
-                                activeTrackColor = RelayColors.Amber,
-                                inactiveTrackColor = RelayColors.SurfaceHighest
-                            )
-                        )
                     }
                     Column {
                         Row(
@@ -1231,7 +1389,11 @@ internal fun AddTorrentDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "Clean up downloaded files after upload",
+                            text = if (isLocalMode) {
+                                "Clean up staged copy after upload (original stays safe)"
+                            } else {
+                                "Clean up downloaded files after upload"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = RelayColors.TextSecondary,
                             modifier = Modifier.weight(1f)
@@ -1248,154 +1410,161 @@ internal fun AddTorrentDialog(
                 }
             }
 
-            // Folders & Files selector card (auto-loaded for .torrent; on-demand for magnet links)
-            Surface(
-                color = RelayColors.SurfaceCard,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            if (!isLocalMode) {
+                // Folders & Files selector card (auto-loaded for .torrent; on-demand for magnet links)
+                Surface(
+                    color = RelayColors.SurfaceCard,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Folders & Files",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = RelayColors.TextPrimary
-                            )
-                            Text(
-                                text = when {
-                                    isInspectingFiles -> "Reading torrent structure…"
-                                    inspectedFiles.isNotEmpty() && hasFolderStructure ->
-                                        "Expand folders to pick specific subfolders or files."
-                                    inspectedFiles.isNotEmpty() ->
-                                        "Select which files to download and upload."
-                                    isTorrentFile -> "Pick a .torrent file to browse its folders."
-                                    else -> "Optional: fetch metadata first to choose specific folders."
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = RelayColors.TextTertiary
-                            )
-                        }
-                        if (isInspectingFiles) {
-                            CircularProgressIndicator(
-                                color = RelayColors.Amber,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else if (sourceUri.isNotBlank()) {
-                            TextButton(
-                                onClick = { inspectCurrentSource() },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (inspectedFiles.isEmpty()) "Browse" else "Refresh",
-                                    color = RelayColors.Amber,
-                                    style = MaterialTheme.typography.labelMedium
+                                    text = "Folders & Files",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = RelayColors.TextPrimary
+                                )
+                                Text(
+                                    text = when {
+                                        isInspectingFiles -> "Reading torrent structure…"
+                                        inspectedFiles.isNotEmpty() && hasFolderStructure ->
+                                            "Expand folders to pick specific subfolders or files."
+                                        inspectedFiles.isNotEmpty() ->
+                                            "Select which files to download and upload."
+                                        isTorrentFile -> "Pick a .torrent file to browse its folders."
+                                        else -> "Optional: fetch metadata first to choose specific folders."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RelayColors.TextTertiary
                                 )
                             }
+                            if (isInspectingFiles) {
+                                CircularProgressIndicator(
+                                    color = RelayColors.Amber,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else if (sourceUri.isNotBlank()) {
+                                TextButton(
+                                    onClick = { inspectCurrentSource() },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (inspectedFiles.isEmpty()) "Browse" else "Refresh",
+                                        color = RelayColors.Amber,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
                         }
-                    }
 
-                    inspectError?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = RelayColors.Coral
-                        )
-                    }
+                        inspectError?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RelayColors.Coral
+                            )
+                        }
 
-                    if (inspectedFiles.isNotEmpty()) {
-                        TorrentFileTreePicker(
-                            files = inspectedFiles,
-                            selectedIndices = selectedFileIndices,
-                            onSelectionChange = { selectedFileIndices = it }
-                        )
-                    } else if (!isTorrentFile && sourceUri.isNotBlank() && !isInspectingFiles) {
-                        FilledTonalButton(
-                            onClick = { inspectCurrentSource() },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = RelayColors.SurfaceHigh,
-                                contentColor = RelayColors.TextPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Browse Folders & Files")
+                        if (inspectedFiles.isNotEmpty()) {
+                            TorrentFileTreePicker(
+                                files = inspectedFiles,
+                                selectedIndices = selectedFileIndices,
+                                onSelectionChange = { selectedFileIndices = it }
+                            )
+                        } else if (!isTorrentFile && sourceUri.isNotBlank() && !isInspectingFiles) {
+                            FilledTonalButton(
+                                onClick = { inspectCurrentSource() },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RelayColors.SurfaceHigh,
+                                    contentColor = RelayColors.TextPrimary
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Browse Folders & Files")
+                            }
                         }
                     }
                 }
-            }
 
-            // Download Engine selector (Direct P2P always default)
-            Surface(
-                color = RelayColors.SurfaceCard,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                // Download Engine selector (Direct P2P always default)
+                Surface(
+                    color = RelayColors.SurfaceCard,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Download Engine",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = RelayColors.TextPrimary
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        RelayPillChip(
-                            label = "Direct P2P",
-                            selected = selectedEngine == TorrentTaskEntity.ENGINE_TORRENT,
-                            onClick = { selectedEngine = TorrentTaskEntity.ENGINE_TORRENT }
+                        Text(
+                            text = "Download Engine",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = RelayColors.TextPrimary
                         )
-                        RelayPillChip(
-                            label = if (exceedsSeedrLimit) "Seedr (> 2 GB)" else "Seedr (≤ 2 GB)",
-                            selected = selectedEngine == TorrentTaskEntity.ENGINE_SEEDR,
-                            onClick = {
-                                if (seedrConnected && !exceedsSeedrLimit) {
-                                    selectedEngine = TorrentTaskEntity.ENGINE_SEEDR
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            RelayPillChip(
+                                label = "Direct P2P",
+                                selected = selectedEngine == TorrentTaskEntity.ENGINE_TORRENT,
+                                onClick = { selectedEngine = TorrentTaskEntity.ENGINE_TORRENT }
+                            )
+                            RelayPillChip(
+                                label = if (exceedsSeedrLimit) "Seedr (> 2 GB)" else "Seedr (≤ 2 GB)",
+                                selected = selectedEngine == TorrentTaskEntity.ENGINE_SEEDR,
+                                onClick = {
+                                    if (seedrConnected && !exceedsSeedrLimit) {
+                                        selectedEngine = TorrentTaskEntity.ENGINE_SEEDR
+                                    }
+                                },
+                                unselectedContent = if (!seedrConnected || exceedsSeedrLimit) {
+                                    RelayColors.TextTertiary
+                                } else {
+                                    RelayColors.TextSecondary
                                 }
+                            )
+                        }
+                        Text(
+                            text = when {
+                                !seedrConnected ->
+                                    "Connect a free Seedr account in Settings to use cloud fetching for slow torrents (≤ 2 GB)."
+                                exceedsSeedrLimit ->
+                                    "Full torrent is ${formatTorrentSize(totalTorrentSizeBytes)}. Seedr free tier checks the full torrent size before filtering (selected: ${formatTorrentSize(selectedTorrentSizeBytes)}) — use Direct P2P to download only selected folders."
+                                selectedEngine == TorrentTaskEntity.ENGINE_SEEDR && inspectedFiles.isNotEmpty() && selectedFileIndices.size < inspectedFiles.size ->
+                                    "Seedr fetches the full ${formatTorrentSize(totalTorrentSizeBytes)} torrent in cloud, then streams only your selected ${selectedFileIndices.size} files (${formatTorrentSize(selectedTorrentSizeBytes)}) to Telegram and deletes the Seedr copy."
+                                selectedEngine == TorrentTaskEntity.ENGINE_SEEDR ->
+                                    "Fetches on Seedr cloud servers first, streams to Telegram, then frees your 2 GB slot."
+                                else ->
+                                    "Direct peer-to-peer sequential download (default, no size limit, skips unselected folders)."
                             },
-                            unselectedContent = if (!seedrConnected || exceedsSeedrLimit) {
-                                RelayColors.TextTertiary
-                            } else {
-                                RelayColors.TextSecondary
-                            }
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (exceedsSeedrLimit && seedrConnected) RelayColors.Amber else RelayColors.TextTertiary
                         )
                     }
-                    Text(
-                        text = when {
-                            !seedrConnected ->
-                                "Connect a free Seedr account in Settings to use cloud fetching for slow torrents (≤ 2 GB)."
-                            exceedsSeedrLimit ->
-                                "Full torrent is ${formatTorrentSize(totalTorrentSizeBytes)}. Seedr free tier checks the full torrent size before filtering (selected: ${formatTorrentSize(selectedTorrentSizeBytes)}) — use Direct P2P to download only selected folders."
-                            selectedEngine == TorrentTaskEntity.ENGINE_SEEDR && inspectedFiles.isNotEmpty() && selectedFileIndices.size < inspectedFiles.size ->
-                                "Seedr fetches the full ${formatTorrentSize(totalTorrentSizeBytes)} torrent in cloud, then streams only your selected ${selectedFileIndices.size} files (${formatTorrentSize(selectedTorrentSizeBytes)}) to Telegram and deletes the Seedr copy."
-                            selectedEngine == TorrentTaskEntity.ENGINE_SEEDR ->
-                                "Fetches on Seedr cloud servers first, streams to Telegram, then frees your 2 GB slot."
-                            else ->
-                                "Direct peer-to-peer sequential download (default, no size limit, skips unselected folders)."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (exceedsSeedrLimit && seedrConnected) RelayColors.Amber else RelayColors.TextTertiary
-                    )
                 }
             }
 
             val hasValidFileSelection = inspectedFiles.isEmpty() || selectedFileIndices.isNotEmpty()
+            val canConfirm = if (isLocalMode) {
+                localFiles.isNotEmpty() && selectedChatId != null && !isInspectingLocal
+            } else {
+                sourceUri.isNotBlank() && selectedChatId != null && hasValidFileSelection
+            }
             Button(
-                enabled = sourceUri.isNotBlank() && selectedChatId != null && hasValidFileSelection,
+                enabled = canConfirm,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = RelayColors.Amber,
@@ -1410,7 +1579,7 @@ internal fun AddTorrentDialog(
                         !bookCoverUrl.isNullOrBlank()
                     ) {
                         PendingTransferDraft(
-                            magnetUri = cleanUri,
+                            magnetUri = if (isLocalMode) "" else cleanUri,
                             title = bookTitle.trim(),
                             author = bookAuthor.trim(),
                             coverUrl = bookCoverUrl?.takeIf { it.isNotBlank() },
@@ -1419,6 +1588,17 @@ internal fun AddTorrentDialog(
                         )
                     } else {
                         initialDraft
+                    }
+                    if (isLocalMode) {
+                        onConfirmLocalFiles(
+                            localFiles,
+                            chatId,
+                            chunkMb.roundToInt(),
+                            deleteChunks,
+                            draftToSave,
+                            localReleaseYear
+                        )
+                        return@Button
                     }
                     val persistSubset = inspectedFiles.isNotEmpty() && selectedFileIndices.size < inspectedFiles.size
                     val outIndices = if (persistSubset) selectedFileIndices else emptySet()
@@ -1448,12 +1628,13 @@ internal fun AddTorrentDialog(
                     .height(50.dp)
             ) {
                 Text(
-                    if (inspectedFiles.isNotEmpty() && selectedFileIndices.isEmpty()) {
-                        "Select at least 1 file"
-                    } else if (inspectedFiles.isNotEmpty() && selectedFileIndices.size < inspectedFiles.size) {
-                        "Transfer ${selectedFileIndices.size} Selected (${formatTorrentSize(selectedTorrentSizeBytes)})"
-                    } else {
-                        "Start Streaming Transfer"
+                    when {
+                        isLocalMode && localFiles.isEmpty() -> "Pick Audio File(s)"
+                        isLocalMode -> "Upload to Telegram (${formatTorrentSize(localFiles.sumOf { it.sizeBytes })})"
+                        inspectedFiles.isNotEmpty() && selectedFileIndices.isEmpty() -> "Select at least 1 file"
+                        inspectedFiles.isNotEmpty() && selectedFileIndices.size < inspectedFiles.size ->
+                            "Transfer ${selectedFileIndices.size} Selected (${formatTorrentSize(selectedTorrentSizeBytes)})"
+                        else -> "Start Streaming Transfer"
                     }
                 )
             }

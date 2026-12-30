@@ -5,6 +5,7 @@ import com.streamrelay.torrent.core.backup.BackupManager
 import com.streamrelay.torrent.core.discover.AudnexusClient
 import com.streamrelay.torrent.core.discover.BookCoverLookup
 import com.streamrelay.torrent.core.discover.DiscoverRepository
+import com.streamrelay.torrent.core.localfile.LocalFileEngine
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.player.ChannelLibrarySync
 import com.streamrelay.torrent.core.player.PlayerController
@@ -61,13 +62,15 @@ val appModule = module {
 
     single<TelegramClient> { TdLibTelegramClient(androidContext()) }
     single { LibTorrentEngine(stateDir = File(androidContext().filesDir, "libtorrent")) }
+    single { LocalFileEngine() }
     single { SeedrClient() }
     single { SeedrEngine(seedrClient = get(), appPreferences = get()) }
     single {
         RoutingTorrentEngine(
             torrentEngine = get<LibTorrentEngine>(),
             seedrEngine = get<SeedrEngine>(),
-            torrentTaskDao = get()
+            torrentTaskDao = get(),
+            localFileEngine = get<LocalFileEngine>()
         )
     }
     single<TorrentEngine> { get<RoutingTorrentEngine>() }
