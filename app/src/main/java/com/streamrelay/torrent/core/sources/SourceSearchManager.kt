@@ -14,7 +14,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 class SourceSearchManager(
     private val abbSource: AudiobookBaySource,
     private val exttoSource: ExttoSource,
-    private val appPreferences: AppPreferences
+    private val appPreferences: AppPreferences,
+    private val trackerScraper: TrackerScraper = TrackerScraper()
 ) {
     suspend fun search(query: String, author: String = ""): SourceSearchBundle {
         val prefs = appPreferences.prefs.first()
@@ -84,6 +85,12 @@ class SourceSearchManager(
         ExttoSource.ID -> exttoSource.resolveMagnet(result)
         else -> result.magnetUri ?: throw IllegalStateException("Unsupported source: ${result.sourceId}")
     }
+
+    suspend fun checkSeeders(magnetUri: String, sourceReportedSeeders: Int? = null): TrackerScrapeSummary =
+        trackerScraper.scrape(
+            magnetUri = magnetUri,
+            sourceReportedSeeders = sourceReportedSeeders
+        )
 
     private companion object {
         const val SOURCE_TIMEOUT_MS = 18_000L

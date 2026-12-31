@@ -322,6 +322,12 @@ fun StreamRelayAppNav(
             isSearching = discoverState.isSearchingSources,
             resolvingUrl = discoverState.resolvingResultUrl,
             error = discoverState.sourceError,
+            trackerScrapes = discoverState.trackerScrapes,
+            checkingSeederUrls = discoverState.checkingSeederUrls,
+            activeSeederResult = discoverState.activeSeederResult,
+            activeSeederError = discoverState.activeSeederError,
+            onCheckSeeders = discoverViewModel::openSeedersDialog,
+            onDismissSeedersDialog = discoverViewModel::dismissSeedersDialog,
             onSelect = { result ->
                 discoverViewModel.selectSourceResult(result) { draft ->
                     pendingDraft = draft
@@ -391,6 +397,8 @@ fun StreamRelayAppNav(
                                     showAddDialog = true
                                 }
                             },
+                            onCheckSeeders = discoverViewModel::openSeedersDialog,
+                            onDismissSeedersDialog = discoverViewModel::dismissSeedersDialog,
                             onLookupBookInfo = discoverViewModel::lookupBookInfo,
                             onPlayBook = { book ->
                                 libraryViewModel.playBook(book, null, null)

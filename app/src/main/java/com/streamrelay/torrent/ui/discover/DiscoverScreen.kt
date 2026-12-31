@@ -40,10 +40,12 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -74,6 +77,7 @@ import com.streamrelay.torrent.core.discover.DiscoverBook
 import com.streamrelay.torrent.core.discover.DiscoverRepository
 import com.streamrelay.torrent.core.sources.SourceResult
 import com.streamrelay.torrent.core.sources.SourceSearchBundle
+import com.streamrelay.torrent.core.sources.TrackerScrapeSummary
 import com.streamrelay.torrent.data.local.AudiobookEntity
 import com.streamrelay.torrent.ui.library.formatTimestamp
 import com.streamrelay.torrent.ui.theme.CoverImage
@@ -106,6 +110,8 @@ fun DiscoverScreen(
     onFindMagnet: (String, String, DiscoverBook?) -> Unit,
     onDismissSources: () -> Unit,
     onSelectSourceResult: (SourceResult) -> Unit,
+    onCheckSeeders: (SourceResult, Boolean) -> Unit = { _, _ -> },
+    onDismissSeedersDialog: () -> Unit = {},
     onLookupBookInfo: suspend (String, String, String?) -> BookInfoResult? = { _, _, _ -> null },
     onPlayBook: (AudiobookEntity) -> Unit = {},
     onDismissContinue: (AudiobookEntity) -> Unit = {},
@@ -137,6 +143,12 @@ fun DiscoverScreen(
             isSearching = state.isSearchingSources,
             resolvingUrl = state.resolvingResultUrl,
             error = state.sourceError,
+            trackerScrapes = state.trackerScrapes,
+            checkingSeederUrls = state.checkingSeederUrls,
+            activeSeederResult = state.activeSeederResult,
+            activeSeederError = state.activeSeederError,
+            onCheckSeeders = onCheckSeeders,
+            onDismissSeedersDialog = onDismissSeedersDialog,
             onSelect = onSelectSourceResult,
             onDismiss = onDismissSources
         )
@@ -871,9 +883,27 @@ fun SourceResultsSheet(
     isSearching: Boolean,
     resolvingUrl: String?,
     error: String?,
+    trackerScrapes: Map<String, TrackerScrapeSummary> = emptyMap(),
+    checkingSeederUrls: Set<String> = emptySet(),
+    activeSeederResult: SourceResult? = null,
+    activeSeederError: String? = null,
+    onCheckSeeders: (SourceResult, Boolean) -> Unit = { _, _ -> },
+    onDismissSeedersDialog: () -> Unit = {},
     onSelect: (SourceResult) -> Unit,
     onDismiss: () -> Unit
 ) {
+    activeSeederResult?.let { target ->
+        ActiveSeedersDialog(
+            result = target,
+            summary = trackerScrapes[target.detailUrl],
+            isChecking = target.detailUrl in checkingSeederUrls,
+            error = activeSeederError,
+            onRefresh = { onCheckSeeders(target, true) },
+            onSelect = { onSelect(target) },
+            onDismiss = onDismissSeedersDialog
+        )
+    }
+
     RelayBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
@@ -978,6 +1008,10 @@ fun SourceResultsSheet(
                     ) {
                         items(bundle.results, key = { "${it.sourceId}:${it.detailUrl}" }) { result ->
                             val isResolving = resolvingUrl == result.detailUrl
+                            val isCheckingSeeders = result.detailUrl in checkingSeederUrls
+                            val scrape = trackerScrapes[result.detailUrl]
+                            val displayedSeeders = scrape?.activeSeeders ?: result.seeders
+                            val isLiveCount = scrape?.activeSeeders != null
                             Surface(
                                 color = RelayColors.SurfaceCard,
                                 border = GlassBorder,
@@ -989,7 +1023,7 @@ fun SourceResultsSheet(
                                         .fillMaxWidth()
                                         .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Column(
                                         modifier = Modifier.weight(1f),
@@ -1013,36 +1047,42 @@ fun SourceResultsSheet(
                                             )
                                             result.sizeText?.let { RelayBadgePill(it) }
                                             result.formatText?.let { RelayBadgePill(it) }
-                                            result.seeders?.let {
-                                                RelayBadgePill(
-                                                    text = "$it seeders",
-                                                    containerColor = RelayColors.EmeraldSoft,
-                                                    contentColor = RelayColors.Emerald
-                                                )
-                                            }
                                         }
                                     }
-                                    if (isResolving) {
-                                        CircularProgressIndicator(
-                                            color = RelayColors.Amber,
-                                            modifier = Modifier.size(22.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                    } else {
-                                        FilledTonalButton(
-                                            enabled = resolvingUrl == null,
-                                            shape = CircleShape,
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = RelayColors.Amber,
-                                                contentColor = RelayColors.OnAmber
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                            onClick = { onSelect(result) }
-                                        ) {
-                                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Get", maxLines = 1)
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (isResolving) {
+                                            CircularProgressIndicator(
+                                                color = RelayColors.Amber,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                                                    .size(22.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            FilledTonalButton(
+                                                enabled = resolvingUrl == null,
+                                                shape = CircleShape,
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = RelayColors.Amber,
+                                                    contentColor = RelayColors.OnAmber
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                onClick = { onSelect(result) }
+                                            ) {
+                                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Get", maxLines = 1)
+                                            }
                                         }
+                                        SeederStatusPill(
+                                            seeders = displayedSeeders,
+                                            isLive = isLiveCount,
+                                            isChecking = isCheckingSeeders,
+                                            onClick = { onCheckSeeders(result, false) }
+                                        )
                                     }
                                 }
                             }
@@ -1050,6 +1090,301 @@ fun SourceResultsSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SeederStatusPill(
+    seeders: Int?,
+    isLive: Boolean,
+    isChecking: Boolean,
+    onClick: () -> Unit
+) {
+    val (bg, fg) = when {
+        isChecking -> RelayColors.SurfaceHigh to RelayColors.TextSecondary
+        seeders == null -> RelayColors.SurfaceHigh to RelayColors.TextSecondary
+        seeders >= 5 -> RelayColors.EmeraldSoft to RelayColors.Emerald
+        seeders >= 1 -> RelayColors.AmberSoft to RelayColors.Amber
+        else -> RelayColors.CoralSoft to RelayColors.Coral
+    }
+    Surface(
+        color = bg,
+        shape = CircleShape,
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (isChecking) {
+                CircularProgressIndicator(
+                    color = RelayColors.Amber,
+                    modifier = Modifier.size(11.dp),
+                    strokeWidth = 1.6.dp
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Groups,
+                    contentDescription = "Check active seeders",
+                    tint = fg,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            Text(
+                text = when {
+                    isChecking -> "Checking"
+                    seeders == null -> "Seeders"
+                    isLive -> "$seeders live"
+                    else -> "$seeders seeds"
+                },
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = fg,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveSeedersDialog(
+    result: SourceResult,
+    summary: TrackerScrapeSummary?,
+    isChecking: Boolean,
+    error: String?,
+    onRefresh: () -> Unit,
+    onSelect: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RelayColors.SurfaceCard,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Active Seeders",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = RelayColors.TextPrimary
+                )
+                Text(
+                    text = result.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RelayColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (isChecking && summary == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            color = RelayColors.Amber,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Checking trackers…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = RelayColors.TextSecondary
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val seedColor = when {
+                            summary?.activeSeeders == null -> RelayColors.TextPrimary
+                            summary.activeSeeders >= 5 -> RelayColors.Emerald
+                            summary.activeSeeders >= 1 -> RelayColors.Amber
+                            else -> RelayColors.Coral
+                        }
+                        SeederMetricTile(
+                            label = "Seeders",
+                            value = summary?.activeSeeders?.toString() ?: "—",
+                            valueColor = seedColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SeederMetricTile(
+                            label = "Leechers",
+                            value = summary?.leechers?.toString() ?: "—",
+                            valueColor = RelayColors.TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SeederMetricTile(
+                            label = "Done",
+                            value = summary?.completedDownloads?.toString() ?: "—",
+                            valueColor = RelayColors.TextSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    result.seeders?.let { reported ->
+                        Text(
+                            text = "${result.sourceName} listed: $reported seeders",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = RelayColors.TextTertiary
+                        )
+                    }
+
+                    error?.let {
+                        Surface(
+                            color = RelayColors.CoralSoft,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RelayColors.Coral,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    if (summary != null && summary.trackers.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            summary.trackers.forEach { tracker ->
+                                Surface(
+                                    color = RelayColors.SurfaceHigh,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = tracker.host,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = RelayColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (tracker.latencyMs > 0L) {
+                                                Text(
+                                                    text = "${tracker.latencyMs} ms",
+                                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                                    color = RelayColors.TextTertiary
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        if (tracker.ok) {
+                                            Text(
+                                                text = "${tracker.seeders} S · ${tracker.leechers ?: 0} L",
+                                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                                color = if ((tracker.seeders ?: 0) > 0) RelayColors.Emerald else RelayColors.Coral
+                                            )
+                                        } else {
+                                            Text(
+                                                text = tracker.error ?: "Unavailable",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = RelayColors.TextTertiary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!isChecking && error == null && summary != null) {
+                        Text(
+                            text = "No trackers responded for this torrent.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RelayColors.TextSecondary
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = RelayColors.TextSecondary)
+                }
+                TextButton(
+                    enabled = !isChecking,
+                    onClick = onRefresh
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = RelayColors.Amber)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isChecking) "Checking…" else "Refresh", color = RelayColors.Amber)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onSelect,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RelayColors.Amber,
+                    contentColor = RelayColors.OnAmber
+                )
+            ) {
+                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Get")
+            }
+        }
+    )
+}
+
+@Composable
+private fun SeederMetricTile(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = RelayColors.SurfaceHigh,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.tabular(),
+                color = valueColor,
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = RelayColors.TextTertiary,
+                maxLines = 1
+            )
         }
     }
 }

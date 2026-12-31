@@ -9,6 +9,7 @@ import com.streamrelay.torrent.core.discover.DiscoverRepository
 import com.streamrelay.torrent.core.sources.SourceResult
 import com.streamrelay.torrent.core.sources.SourceSearchBundle
 import com.streamrelay.torrent.core.sources.SourceSearchManager
+import com.streamrelay.torrent.core.sources.TrackerScrapeSummary
 import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.AudiobookDao
 import com.streamrelay.torrent.data.local.AudiobookEntity
@@ -39,6 +40,10 @@ data class DiscoverUiState(
     val isSearchingSources: Boolean = false,
     val resolvingResultUrl: String? = null,
     val sourceError: String? = null,
+    val trackerScrapes: Map<String, TrackerScrapeSummary> = emptyMap(),
+    val checkingSeederUrls: Set<String> = emptySet(),
+    val activeSeederResult: SourceResult? = null,
+    val activeSeederError: String? = null,
     val feedbackMessage: String? = null
 )
 
@@ -146,7 +151,10 @@ class DiscoverViewModel(
         }
     }
 
+    private val resolvedMagnets = mutableMapOf<String, String>()
+
     fun searchSources(title: String, author: String = "", book: DiscoverBook? = null) {
+        resolvedMagnets.clear()
         if (book != null) {
             _state.update { it.copy(selectedBook = book) }
         }
@@ -154,7 +162,11 @@ class DiscoverViewModel(
             it.copy(
                 isSearchingSources = true,
                 sourceBundle = SourceSearchBundle(title, emptyList(), emptyList()),
-                sourceError = null
+                sourceError = null,
+                trackerScrapes = emptyMap(),
+                checkingSeederUrls = emptySet(),
+                activeSeederResult = null,
+                activeSeederError = null
             )
         }
         viewModelScope.launch {
@@ -174,14 +186,68 @@ class DiscoverViewModel(
     }
 
     fun dismissSources() {
+        resolvedMagnets.clear()
         _state.update {
             it.copy(
                 sourceBundle = null,
                 isSearchingSources = false,
                 resolvingResultUrl = null,
-                sourceError = null
+                sourceError = null,
+                trackerScrapes = emptyMap(),
+                checkingSeederUrls = emptySet(),
+                activeSeederResult = null,
+                activeSeederError = null
             )
         }
+    }
+
+    fun openSeedersDialog(result: SourceResult, forceRefresh: Boolean = false) {
+        _state.update {
+            it.copy(
+                activeSeederResult = result,
+                activeSeederError = null
+            )
+        }
+        val url = result.detailUrl
+        val hasCached = _state.value.trackerScrapes.containsKey(url)
+        val alreadyChecking = url in _state.value.checkingSeederUrls
+        if (alreadyChecking || (hasCached && !forceRefresh)) return
+
+        _state.update { it.copy(checkingSeederUrls = it.checkingSeederUrls + url) }
+        viewModelScope.launch {
+            runCatching {
+                val magnet = resolvedMagnets[url] ?: sourceSearchManager.resolveMagnet(result).also {
+                    resolvedMagnets[url] = it
+                }
+                sourceSearchManager.checkSeeders(
+                    magnetUri = magnet,
+                    sourceReportedSeeders = result.seeders
+                )
+            }.onSuccess { summary ->
+                _state.update { cur ->
+                    cur.copy(
+                        trackerScrapes = cur.trackerScrapes + (url to summary),
+                        checkingSeederUrls = cur.checkingSeederUrls - url,
+                        activeSeederError = if (cur.activeSeederResult?.detailUrl == url) null else cur.activeSeederError
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { cur ->
+                    cur.copy(
+                        checkingSeederUrls = cur.checkingSeederUrls - url,
+                        activeSeederError = if (cur.activeSeederResult?.detailUrl == url) {
+                            err.message ?: "Could not check active seeders"
+                        } else {
+                            cur.activeSeederError
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissSeedersDialog() {
+        _state.update { it.copy(activeSeederResult = null, activeSeederError = null) }
     }
 
     fun selectSourceResult(
@@ -189,16 +255,28 @@ class DiscoverViewModel(
         onMagnetResolved: (PendingTransferDraft) -> Unit
     ) {
         val book = _state.value.selectedBook
-        _state.update { it.copy(resolvingResultUrl = result.detailUrl, sourceError = null) }
+        _state.update {
+            it.copy(
+                resolvingResultUrl = result.detailUrl,
+                sourceError = null,
+                activeSeederResult = null,
+                activeSeederError = null
+            )
+        }
         viewModelScope.launch {
             runCatching {
-                sourceSearchManager.resolveMagnet(result)
+                resolvedMagnets[result.detailUrl] ?: sourceSearchManager.resolveMagnet(result).also {
+                    resolvedMagnets[result.detailUrl] = it
+                }
             }.onSuccess { magnet ->
+                resolvedMagnets.clear()
                 _state.update {
                     it.copy(
                         resolvingResultUrl = null,
                         sourceBundle = null,
-                        selectedBook = null
+                        selectedBook = null,
+                        trackerScrapes = emptyMap(),
+                        checkingSeederUrls = emptySet()
                     )
                 }
                 onMagnetResolved(
