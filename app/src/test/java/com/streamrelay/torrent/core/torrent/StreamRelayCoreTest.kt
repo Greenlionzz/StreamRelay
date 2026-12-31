@@ -550,6 +550,22 @@ class StreamRelayCoreTest {
         )
     }
 
+    @Test
+    fun `libreTorrent parity tuning enables peer turnover, IPv6 DHT, and unthrottled downloads`() {
+        assertEquals(0, LibTorrentEngine.TORRENT_UPLOAD_CAP_BYTES_PER_SEC)
+        assertTrue(LibTorrentEngine.PEER_TURNOVER_PERCENT > 0)
+        assertTrue(LibTorrentEngine.GLOBAL_CONNECTIONS_LIMIT >= 200)
+        assertTrue(LibTorrentEngine.DHT_BOOTSTRAP_NODES.contains("outer.silotis.us:6881"))
+        assertTrue(LibTorrentEngine.DEFAULT_PUBLIC_TRACKERS.size >= 5)
+        repeat(20) {
+            val port = LibTorrentEngine.pickRandomListenPort()
+            assertTrue(
+                "Port $port out of range",
+                port in LibTorrentEngine.PORT_RANGE_FIRST until (LibTorrentEngine.PORT_RANGE_LAST - LibTorrentEngine.PORT_RETRY_RANGE)
+            )
+        }
+    }
+
     private class FakeTaskDao(initial: TorrentTaskEntity) : TorrentTaskDao {
         private val map = MutableStateFlow(mapOf(initial.id to initial))
         override suspend fun upsert(task: TorrentTaskEntity) {

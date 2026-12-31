@@ -3,6 +3,7 @@ package com.streamrelay.torrent.core.torrent
 import com.streamrelay.torrent.core.logging.CrashLogger
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,32 +26,39 @@ import org.libtorrent4j.Sha1Hash
 import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
+import org.libtorrent4j.Vectors
 import org.libtorrent4j.alerts.AddTorrentAlert
 import org.libtorrent4j.alerts.Alert
 import org.libtorrent4j.alerts.AlertType
+import org.libtorrent4j.alerts.ListenFailedAlert
 import org.libtorrent4j.alerts.MetadataReceivedAlert
 import org.libtorrent4j.alerts.PieceFinishedAlert
 import org.libtorrent4j.alerts.SaveResumeDataAlert
 import org.libtorrent4j.alerts.TorrentErrorAlert
 import org.libtorrent4j.alerts.TorrentFinishedAlert
+import org.libtorrent4j.swig.add_torrent_params
+import org.libtorrent4j.swig.bdecode_node
 import org.libtorrent4j.swig.byte_vector
 import org.libtorrent4j.swig.error_code
 import org.libtorrent4j.swig.libtorrent
 import org.libtorrent4j.swig.settings_pack
+import org.libtorrent4j.swig.string_vector
 
 /**
  * Android [TorrentEngine] backed by libtorrent4j `SessionManager`.
  *
- * Tuned specifically for mobile Torrent-to-Telegram streaming:
- * - Persists DHT session state & per-torrent fast-resume data (off the alert thread).
- * - Restores fast-resume data for BOTH `.torrent` files and magnet links to skip re-hashing.
- * - Caches static file metadata and `ContiguousByteTracker` once per torrent (no JNI string churn).
- * - Supports rolling per-file focus windows and safe per-file release/deletion for multi-file torrents.
- * - Throttles `PieceFinishedAlert` snapshots to avoid CPU/SQLite/UI storms on fast networks.
- * - Tracks the contiguous edge so `TOP_PRIORITY` / deadlines are only updated when it advances.
- * - Caps torrent upload rate (64 KB/s) and stops seeding immediately after download finishes so
- *   uplink bandwidth and battery go to Telegram chunk uploads.
- * - Idles the progress poller completely when no handles are active.
+ * Tuned to LibreTorrent parity for mobile Torrent-to-Telegram streaming:
+ * - Dual-stack IPv4 + IPv6 listener on a randomized port (`37000..57000`) + IPv6 DHT bootstrap node.
+ * - Preserves `.torrent` trackers & web seeds via libtorrent 2.x `load_torrent_parsed` and appends
+ *   default public trackers to non-private torrents.
+ * - Disables `AUTO_MANAGED` and `STOP_WHEN_READY` so libtorrent never silently queues/halts downloads.
+ * - Enables protocol encryption (`pe_enabled` / `pe_both`), disables `enable_ip_notifier` & strict
+ *   HTTPS tracker validation, and turns on slow-peer turnover (`4%`, `60s` inactivity timeout).
+ * - Uses native `SEQUENTIAL_DOWNLOAD` with a gentle head boost (`Priority.SIX` on first 4 pieces)
+ *   instead of a rigid sliding `TOP_PRIORITY` window that can deadlock on one slow peer.
+ * - Leaves download-phase upload unlimited for fast tit-for-tat unchoking, then pauses immediately on
+ *   `TorrentFinishedAlert` so finished books never seed in the background.
+ * - Persists DHT session state & per-torrent fast-resume data and idles the poller when inactive.
  */
 class LibTorrentEngine(
     private val stateDir: File? = null
@@ -204,26 +212,20 @@ class LibTorrentEngine(
                 if (existing != null && existing.isValid) {
                     CrashLogger.info(TAG, "Reusing .torrent handle task=${request.taskId} hash=$infoHashHex")
                     runCatching { existing.swig().clear_error() }
-                    existing.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                    configureActiveHandle(existing)
                     existing.resume()
-                    applyStrictSequentialPriorities(request.taskId, existing, force = true)
+                    applyHeadBoostPriorities(request.taskId, existing, force = true)
                     publishSnapshot(request.taskId, existing, force = true)
+                } else if (tryRestoreFromResume(mgr, request.taskId, infoHashHex, saveDir, request.selectedFileIndices)) {
+                    CrashLogger.info(TAG, "Restored .torrent from fast-resume task=${request.taskId} hash=$infoHashHex")
                 } else {
-                    val resumeFile = resumeFileFor(infoHashHex)?.takeIf { it.exists() && it.length() > 0L }
-                    CrashLogger.info(
-                        TAG,
-                        "Starting .torrent task=${request.taskId} hash=$infoHashHex resume=${resumeFile != null}"
-                    )
-                    mgr.download(
-                        info,
-                        saveDir,
-                        resumeFile,
-                        priorities,
-                        null,
-                        TorrentFlags.SEQUENTIAL_DOWNLOAD
-                    )
+                    CrashLogger.info(TAG, "Starting .torrent task=${request.taskId} hash=$infoHashHex")
+                    val params = loadTorrentFileParams(torrentFile, saveDir, priorities)
+                    addDefaultTrackers(params)
+                    mgr.swig().async_add_torrent(params)
                     findHandle(mgr, infoHashHex)?.takeIf { it.isValid }?.let { handle ->
-                        applyStrictSequentialPriorities(request.taskId, handle, force = true)
+                        configureActiveHandle(handle)
+                        applyHeadBoostPriorities(request.taskId, handle, force = true)
                         publishSnapshot(request.taskId, handle, force = true)
                     }
                 }
@@ -246,14 +248,22 @@ class LibTorrentEngine(
                 if (existing != null && existing.isValid) {
                     CrashLogger.info(TAG, "Reusing existing magnet handle task=${request.taskId} hash=$hashHex")
                     runCatching { existing.swig().clear_error() }
-                    existing.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                    configureActiveHandle(existing)
                     existing.resume()
                     publishSnapshot(request.taskId, existing, force = true)
-                } else if (tryRestoreMagnetFromResume(mgr, request.taskId, hashHex, saveDir)) {
+                } else if (tryRestoreFromResume(mgr, request.taskId, hashHex, saveDir, request.selectedFileIndices)) {
                     CrashLogger.info(TAG, "Restored magnet from fast-resume task=${request.taskId} hash=$hashHex")
                 } else {
                     CrashLogger.info(TAG, "Starting magnet task=${request.taskId} hash=$hashHex")
-                    mgr.download(magnetUri, saveDir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                    val ec = error_code()
+                    val params = libtorrent.parse_magnet_uri(magnetUri, ec)
+                    if (ec.value() != 0) {
+                        error("Invalid magnet URI: ${ec.message()}")
+                    }
+                    params.setSave_path(saveDir.absolutePath)
+                    params.setFlags(activeTorrentFlags(params.flags))
+                    addDefaultTrackers(params)
+                    mgr.swig().async_add_torrent(params)
                 }
             }
         } catch (t: Throwable) {
@@ -262,11 +272,44 @@ class LibTorrentEngine(
         }
     }
 
-    private fun tryRestoreMagnetFromResume(
+    /**
+     * Uses libtorrent 2.x `load_torrent_parsed` so trackers, tracker tiers, and web seeds
+     * are preserved on `add_torrent_params` instead of being dropped by `set_ti()`.
+     */
+    private fun loadTorrentFileParams(
+        torrentFile: File,
+        saveDir: File,
+        priorities: Array<Priority>
+    ): add_torrent_params {
+        val bencode = torrentFile.readBytes()
+        val vec = Vectors.bytes2byte_vector(bencode)
+        val node = bdecode_node()
+        val ec = error_code()
+        val ret = bdecode_node.bdecode(vec, node, ec)
+        if (ret != 0 || ec.value() != 0) {
+            error("Invalid .torrent file: ${ec.message()}")
+        }
+        ec.clear()
+        val params = add_torrent_params.load_torrent_parsed(node, ec)
+        if (ec.value() != 0) {
+            error("Failed loading .torrent file: ${ec.message()}")
+        }
+        params.setSave_path(saveDir.absolutePath)
+        val prioVec = byte_vector()
+        for (p in priorities) {
+            prioVec.add(p.swig())
+        }
+        params.set_file_priorities(prioVec)
+        params.setFlags(activeTorrentFlags(params.flags))
+        return params
+    }
+
+    private fun tryRestoreFromResume(
         mgr: SessionManager,
         taskId: String,
         infoHashHex: String,
-        saveDir: File
+        saveDir: File,
+        selectedFileIndices: Set<Int>
     ): Boolean {
         val resumeFile = resumeFileFor(infoHashHex)
         if (resumeFile == null || !resumeFile.exists() || resumeFile.length() == 0L) {
@@ -276,7 +319,7 @@ class LibTorrentEngine(
         return runCatching {
             val bytes = resumeFile.readBytes()
             val ec = error_code()
-            val rawParams = libtorrent.read_resume_data_ex(byte_vector(bytes), ec)
+            val rawParams = libtorrent.read_resume_data_ex(Vectors.bytes2byte_vector(bytes), ec)
             if (ec.value() != 0) {
                 CrashLogger.error(
                     TAG,
@@ -285,11 +328,18 @@ class LibTorrentEngine(
                 resumeFile.delete()
                 return false
             }
-            val params = AddTorrentParams(rawParams).apply {
-                setSavePath(saveDir.absolutePath)
-                setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+            rawParams.setSave_path(saveDir.absolutePath)
+            rawParams.setFlags(activeTorrentFlags(rawParams.flags))
+            val ti = rawParams.ti_ptr()
+            if (ti != null && ti.is_valid && selectedFileIndices.isNotEmpty()) {
+                val prioVec = byte_vector()
+                for (p in buildFilePriorities(TorrentInfo(ti).numFiles(), selectedFileIndices)) {
+                    prioVec.add(p.swig())
+                }
+                rawParams.set_file_priorities(prioVec)
             }
-            SessionHandle(mgr.swig()).asyncAddTorrent(params)
+            addDefaultTrackers(rawParams)
+            mgr.swig().async_add_torrent(rawParams)
             true
         }.onFailure {
             CrashLogger.error(TAG, "Fast-resume restore failed for task=$taskId hash=$infoHashHex", it)
@@ -301,6 +351,8 @@ class LibTorrentEngine(
         handles[taskId]?.userPaused = true
         runCatching {
             val handle = getValidHandle(taskId) ?: return@withContext
+            handle.unsetFlags(TorrentFlags.AUTO_MANAGED)
+            handle.unsetFlags(TorrentFlags.STOP_WHEN_READY)
             if (handle.torrentFile()?.isValid == true) {
                 handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT)
             }
@@ -322,9 +374,9 @@ class LibTorrentEngine(
             val mgr = session?.takeIf { it.isRunning }
             if (mgr != null) ensurePollerRunning(mgr)
             runCatching { handle.swig().clear_error() }
-            handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+            configureActiveHandle(handle)
             handle.resume()
-            applyStrictSequentialPriorities(taskId, handle, force = true)
+            applyHeadBoostPriorities(taskId, handle, force = true)
             publishSnapshot(taskId, handle, force = true)
         }.onFailure { CrashLogger.error(TAG, "resume($taskId) failed", it) }
     }
@@ -364,7 +416,7 @@ class LibTorrentEngine(
         val handle = getValidHandle(taskId) ?: return@withContext
         val info = handle.torrentFile()?.takeIf { it.isValid } ?: return@withContext
         handle.prioritizeFiles(buildFilePriorities(info.numFiles(), indices))
-        applyStrictSequentialPriorities(taskId, handle, force = true)
+        applyHeadBoostPriorities(taskId, handle, force = true)
         publishSnapshot(taskId, handle, force = true)
     }
 
@@ -380,7 +432,7 @@ class LibTorrentEngine(
                 activeFileIndices
             }
             handle.prioritizeFiles(buildFilePriorities(meta.numFiles, effective))
-            applyStrictSequentialPriorities(taskId, handle, force = true)
+            applyHeadBoostPriorities(taskId, handle, force = true)
         }.onFailure { CrashLogger.error(TAG, "focusFiles($taskId) failed", it) }
     }
 
@@ -448,7 +500,12 @@ class LibTorrentEngine(
             sessionStateFile?.takeIf { it.exists() && it.length() > 0L }?.readBytes()
         }.getOrNull()
 
+        val listenPort = pickRandomListenPort()
         val settings = SettingsPack().apply {
+            // Dual-stack IPv4 + IPv6 listener (LibreTorrent parity) so peers on Jio/Airtel IPv6 connect directly.
+            setString(settings_pack.string_types.listen_interfaces.swigValue(), "0.0.0.0:$listenPort,[::]:$listenPort")
+            setInteger(settings_pack.int_types.max_retry_port_bind.swigValue(), PORT_RETRY_RANGE)
+
             // Fast peer & metadata discovery
             setBoolean(settings_pack.bool_types.enable_dht.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), true)
@@ -460,41 +517,60 @@ class LibTorrentEngine(
             setBoolean(settings_pack.bool_types.enable_incoming_utp.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_outgoing_tcp.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_incoming_tcp.swigValue(), true)
-            setBoolean(settings_pack.bool_types.prioritize_partial_pieces.swigValue(), true)
+            setBoolean(settings_pack.bool_types.seeding_outgoing_connections.swigValue(), true)
+            setBoolean(settings_pack.bool_types.prioritize_partial_pieces.swigValue(), false)
             setBoolean(settings_pack.bool_types.no_recheck_incomplete_resume.swigValue(), true)
             setBoolean(settings_pack.bool_types.rate_limit_ip_overhead.swigValue(), false)
+            setBoolean(settings_pack.bool_types.enable_ip_notifier.swigValue(), false)
+            setBoolean(settings_pack.bool_types.validate_https_trackers.swigValue(), false)
 
-            // Resilient peer timeouts & zero turnover so slow/high-latency seeders stay connected
-            // even while concurrent Telegram TCP uploads spike mobile uplink RTT.
+            // Protocol encryption (LibreTorrent default: enabled + both RC4/plaintext) to avoid ISP DPI throttling.
+            setInteger(settings_pack.int_types.in_enc_policy.swigValue(), settings_pack.enc_policy.pe_enabled.swigValue())
+            setInteger(settings_pack.int_types.out_enc_policy.swigValue(), settings_pack.enc_policy.pe_enabled.swigValue())
+            setInteger(settings_pack.int_types.allowed_enc_level.swigValue(), settings_pack.enc_level.pe_both.swigValue())
+
+            // LibreTorrent-grade peer turnover & timeouts so slow/dead peers rotate out quickly instead of halting.
+            setInteger(settings_pack.int_types.tick_interval.swigValue(), 500)
             setInteger(settings_pack.int_types.connection_speed.swigValue(), 50)
-            setInteger(settings_pack.int_types.peer_connect_timeout.swigValue(), 15)
-            setInteger(settings_pack.int_types.handshake_timeout.swigValue(), 15)
-            setInteger(settings_pack.int_types.peer_timeout.swigValue(), 180)
-            setInteger(settings_pack.int_types.inactivity_timeout.swigValue(), 600)
-            setInteger(settings_pack.int_types.request_timeout.swigValue(), 60)
-            setInteger(settings_pack.int_types.utp_connect_timeout.swigValue(), 10_000)
+            setInteger(settings_pack.int_types.peer_connect_timeout.swigValue(), 10)
+            setInteger(settings_pack.int_types.handshake_timeout.swigValue(), 10)
+            setInteger(settings_pack.int_types.peer_timeout.swigValue(), 120)
+            setInteger(settings_pack.int_types.inactivity_timeout.swigValue(), 60)
+            setInteger(settings_pack.int_types.request_timeout.swigValue(), 30)
+            setInteger(settings_pack.int_types.utp_connect_timeout.swigValue(), 8_000)
             setInteger(settings_pack.int_types.utp_min_timeout.swigValue(), 1_000)
-            setInteger(settings_pack.int_types.min_reconnect_time.swigValue(), 15)
-            setInteger(settings_pack.int_types.max_failcount.swigValue(), 10)
-            setInteger(settings_pack.int_types.peer_turnover.swigValue(), 0)
-            setInteger(settings_pack.int_types.connections_limit.swigValue(), 160)
+            setInteger(settings_pack.int_types.min_reconnect_time.swigValue(), 10)
+            setInteger(settings_pack.int_types.max_failcount.swigValue(), 6)
+            setInteger(settings_pack.int_types.peer_turnover.swigValue(), PEER_TURNOVER_PERCENT)
+            setInteger(settings_pack.int_types.peer_turnover_cutoff.swigValue(), 90)
+            setInteger(settings_pack.int_types.peer_turnover_interval.swigValue(), 300)
+            setInteger(settings_pack.int_types.connections_limit.swigValue(), GLOBAL_CONNECTIONS_LIMIT)
             setInteger(settings_pack.int_types.max_peerlist_size.swigValue(), 2000)
 
-            // Mobile battery / flash / uplink protection for Torrent-to-Telegram
-            setInteger(settings_pack.int_types.aio_threads.swigValue(), 2)
-            setInteger(settings_pack.int_types.active_downloads.swigValue(), 3)
-            setInteger(settings_pack.int_types.active_seeds.swigValue(), 0)
+            // Match LibreTorrent: unthrottled download-phase upload for fast tit-for-tat unchoking;
+            // TorrentFinishedAlert still pauses immediately so we never seed finished books.
+            setInteger(settings_pack.int_types.aio_threads.swigValue(), AIO_THREADS)
+            setInteger(settings_pack.int_types.active_downloads.swigValue(), 4)
+            setInteger(settings_pack.int_types.active_seeds.swigValue(), 4)
+            setInteger(settings_pack.int_types.active_limit.swigValue(), 8)
             setInteger(settings_pack.int_types.upload_rate_limit.swigValue(), TORRENT_UPLOAD_CAP_BYTES_PER_SEC)
-            setInteger(settings_pack.int_types.dht_upload_rate_limit.swigValue(), 24 * 1024)
-            setInteger(settings_pack.int_types.max_queued_disk_bytes.swigValue(), 4 * 1024 * 1024)
-            setInteger(settings_pack.int_types.alert_queue_size.swigValue(), 1000)
+            setInteger(settings_pack.int_types.dht_upload_rate_limit.swigValue(), 32 * 1024)
+            setInteger(settings_pack.int_types.max_queued_disk_bytes.swigValue(), MAX_QUEUED_DISK_BYTES)
+            setInteger(settings_pack.int_types.alert_queue_size.swigValue(), 5000)
 
             setString(
                 settings_pack.string_types.dht_bootstrap_nodes.swigValue(),
                 DHT_BOOTSTRAP_NODES
             )
+            runCatching {
+                setString(
+                    settings_pack.string_types.peer_fingerprint.swigValue(),
+                    libtorrent.generate_fingerprint(PEER_FINGERPRINT_PREFIX, 2, 13, 1, 0)
+                )
+                setString(settings_pack.string_types.user_agent.swigValue(), USER_AGENT)
+            }
         }
-        val params = if (savedState != null) {
+        val params = (if (savedState != null) {
             runCatching {
                 SessionParams(savedState).also { it.setSettings(settings) }
             }.getOrElse {
@@ -503,6 +579,8 @@ class LibTorrentEngine(
             }
         } else {
             SessionParams(settings)
+        }).apply {
+            runCatching { setDefaultDiskIO() }
         }
 
         val mgr = SessionManager()
@@ -595,12 +673,17 @@ class LibTorrentEngine(
             AlertType.PIECE_FINISHED.swig(),
             AlertType.TORRENT_FINISHED.swig(),
             AlertType.TORRENT_ERROR.swig(),
-            AlertType.SAVE_RESUME_DATA.swig()
+            AlertType.SAVE_RESUME_DATA.swig(),
+            AlertType.LISTEN_FAILED.swig()
         )
 
         override fun alert(alert: Alert<*>) {
             try {
                 when (alert) {
+                    is ListenFailedAlert -> {
+                        CrashLogger.info(TAG, "ListenFailedAlert: ${alert.message()}")
+                    }
+
                     is AddTorrentAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
                         val task = handles[taskId] ?: return@handleByInfoHash
                         val info = handle.torrentFile()?.takeIf { it.isValid }
@@ -609,7 +692,7 @@ class LibTorrentEngine(
                             TAG,
                             "AddTorrentAlert task=$taskId hasMetadata=${info != null} state=$stateName"
                         )
-                        handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        configureActiveHandle(handle)
                         if (info != null) {
                             // Fast-resume restored full metadata immediately!
                             task.metadata = buildCachedMetadata(info)
@@ -618,8 +701,12 @@ class LibTorrentEngine(
                                     buildFilePriorities(info.numFiles(), task.selectedFileIndices)
                                 )
                             }
-                            handle.resume()
-                            applyStrictSequentialPriorities(taskId, handle, force = true)
+                            if (task.userPaused) {
+                                handle.pause()
+                            } else {
+                                handle.resume()
+                                applyHeadBoostPriorities(taskId, handle, force = true)
+                            }
                         } else {
                             runCatching {
                                 handle.forceReannounce()
@@ -644,15 +731,14 @@ class LibTorrentEngine(
                                 )
                             }
                         }
-                        handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
-                        applyStrictSequentialPriorities(taskId, handle, force = true)
+                        configureActiveHandle(handle)
+                        applyHeadBoostPriorities(taskId, handle, force = true)
                         publishSnapshot(taskId, handle, force = true)
                         session?.takeIf { it.isRunning }?.let(::persistSessionStateAsync)
                         runCatching { handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT) }
                     }
 
                     is PieceFinishedAlert -> handleByInfoHash(alert.handle()) { taskId, handle ->
-                        applyStrictSequentialPriorities(taskId, handle, force = false)
                         publishSnapshot(taskId, handle, force = false)
                     }
 
@@ -660,6 +746,7 @@ class LibTorrentEngine(
                         CrashLogger.info(TAG, "TorrentFinishedAlert task=$taskId — pausing to save battery & uplink")
                         publishSnapshot(taskId, handle, force = true)
                         runCatching {
+                            handle.unsetFlags(TorrentFlags.AUTO_MANAGED)
                             handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT)
                             handle.pause()
                         }
@@ -879,7 +966,12 @@ class LibTorrentEngine(
         )
     }
 
-    private fun applyStrictSequentialPriorities(
+    /**
+     * Gives the leading pieces of the active file a gentle priority boost (`Priority.SIX`)
+     * so Telegram's 5% threshold fills quickly, while letting libtorrent's native
+     * `SEQUENTIAL_DOWNLOAD` freely skip slow/unavailable head pieces instead of halting the swarm.
+     */
+    private fun applyHeadBoostPriorities(
         taskId: String,
         handle: TorrentHandle,
         force: Boolean
@@ -902,41 +994,61 @@ class LibTorrentEngine(
             (0 until meta.numFiles).toSet()
         }
 
-        var firstMissing = -1
-        for (file in meta.staticFiles) {
-            if (file.index !in effectiveSelection || file.sizeBytes <= 0L) continue
-            val firstPiece = (file.torrentOffset / meta.pieceLength).toInt().coerceIn(0, pieceCount - 1)
-            val lastPiece = ((file.torrentOffset + file.sizeBytes - 1L) / meta.pieceLength)
-                .toInt().coerceIn(0, pieceCount - 1)
-            for (piece in firstPiece..lastPiece) {
-                if (!pieces.getBit(piece)) {
-                    firstMissing = piece
-                    break
-                }
+        val firstFile = meta.staticFiles.firstOrNull {
+            it.index in effectiveSelection && it.sizeBytes > 0L
+        } ?: return
+        val firstPiece = (firstFile.torrentOffset / meta.pieceLength).toInt().coerceIn(0, pieceCount - 1)
+        val lastPiece = ((firstFile.torrentOffset + firstFile.sizeBytes - 1L) / meta.pieceLength)
+            .toInt().coerceIn(0, pieceCount - 1)
+        if (!force && firstPiece == task.lastPrioritizedPiece) return
+        task.lastPrioritizedPiece = firstPiece
+
+        var boosted = 0
+        for (piece in firstPiece..lastPiece) {
+            if (!pieces.getBit(piece)) {
+                handle.piecePriority(piece, Priority.SIX)
+                boosted++
+                if (boosted >= HEAD_BOOST_PIECES) return
             }
-            if (firstMissing != -1) break
         }
+    }
 
-        if (firstMissing == -1) return
-        if (!force && firstMissing == task.lastPrioritizedPiece) return
-        task.lastPrioritizedPiece = firstMissing
+    private fun activeTorrentFlags(existing: org.libtorrent4j.swig.torrent_flags_t): org.libtorrent4j.swig.torrent_flags_t =
+        existing
+            .and_(TorrentFlags.AUTO_MANAGED.inv())
+            .and_(TorrentFlags.PAUSED.inv())
+            .and_(TorrentFlags.STOP_WHEN_READY.inv())
+            .or_(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+            .or_(TorrentFlags.NEED_SAVE_RESUME)
 
-        // Use TOP_PRIORITY + SEQUENTIAL_DOWNLOAD WITHOUT aggressive 0ms piece deadlines.
-        // Time-critical deadlines (0..3.75s) cause libtorrent to cancel requests and snub/drop
-        // healthy high-latency peers during concurrent Telegram uploads.
-        var assigned = 0
-        for (file in meta.staticFiles) {
-            if (file.index !in effectiveSelection || file.sizeBytes <= 0L) continue
-            val firstPiece = (file.torrentOffset / meta.pieceLength).toInt().coerceIn(0, pieceCount - 1)
-            val lastPiece = ((file.torrentOffset + file.sizeBytes - 1L) / meta.pieceLength)
-                .toInt().coerceIn(0, pieceCount - 1)
-            for (piece in maxOf(firstPiece, firstMissing)..lastPiece) {
-                if (!pieces.getBit(piece)) {
-                    handle.piecePriority(piece, Priority.TOP_PRIORITY)
-                    assigned++
-                    if (assigned >= SEQUENTIAL_WINDOW_PIECES) return
-                }
+    private fun configureActiveHandle(handle: TorrentHandle) {
+        if (!handle.isValid) return
+        runCatching {
+            handle.unsetFlags(TorrentFlags.AUTO_MANAGED)
+            handle.unsetFlags(TorrentFlags.STOP_WHEN_READY)
+            handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+            handle.swig().set_max_connections(CONNECTIONS_LIMIT_PER_TORRENT)
+            handle.swig().set_max_uploads(UPLOADS_LIMIT_PER_TORRENT)
+        }
+    }
+
+    private fun addDefaultTrackers(params: add_torrent_params) {
+        val ti = params.ti_ptr()
+        if (ti != null && ti.is_valid && ti.priv()) return
+        val existing = params.trackers ?: string_vector()
+        val existingLower = HashSet<String>()
+        for (i in 0 until existing.size) {
+            existingLower += existing[i].lowercase()
+        }
+        var added = 0
+        for (tr in DEFAULT_PUBLIC_TRACKERS) {
+            if (existingLower.add(tr.lowercase())) {
+                existing.add(tr)
+                added++
             }
+        }
+        if (added > 0) {
+            params.setTrackers(existing)
         }
     }
 
@@ -1002,14 +1114,38 @@ class LibTorrentEngine(
         const val MIN_SNAPSHOT_INTERVAL_MS = 250L
         const val STATE_SAVE_INTERVAL_TICKS = 30
         const val RESUME_SAVE_INTERVAL_TICKS = 20
-        const val SEQUENTIAL_WINDOW_PIECES = 24
+        const val HEAD_BOOST_PIECES = 4
         const val MAX_EOF_RETRIES = 3
         const val ZERO_PEER_REANNOUNCE_MS = 20_000L
         const val STALL_REANNOUNCE_MS = 45_000L
         const val REANNOUNCE_COOLDOWN_MS = 30_000L
-        const val TORRENT_UPLOAD_CAP_BYTES_PER_SEC = 96 * 1024
+        const val TORRENT_UPLOAD_CAP_BYTES_PER_SEC = 0 // Unlimited while downloading (LibreTorrent parity); pauses on finish
+        const val GLOBAL_CONNECTIONS_LIMIT = 200
+        const val CONNECTIONS_LIMIT_PER_TORRENT = 60
+        const val UPLOADS_LIMIT_PER_TORRENT = 6
+        const val PEER_TURNOVER_PERCENT = 4
+        const val AIO_THREADS = 4
+        const val MAX_QUEUED_DISK_BYTES = 8 * 1024 * 1024
+        const val PORT_RANGE_FIRST = 37_000
+        const val PORT_RANGE_LAST = 57_000
+        const val PORT_RETRY_RANGE = 10
+        const val PEER_FINGERPRINT_PREFIX = "Sr"
+        const val USER_AGENT = "StreamRelay/2.13.1"
         const val DHT_BOOTSTRAP_NODES =
-            "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.libtorrent.org:25401"
+            "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.libtorrent.org:25401,outer.silotis.us:6881"
+
+        val DEFAULT_PUBLIC_TRACKERS = listOf(
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+            "udp://open.demonii.com:1337/announce",
+            "udp://explodie.org:6969/announce",
+            "udp://tracker.openbittorrent.com:6969/announce",
+            "udp://exodus.desync.com:6969/announce"
+        )
+
+        internal fun pickRandomListenPort(random: Random = Random.Default): Int =
+            PORT_RANGE_FIRST + random.nextInt(PORT_RANGE_LAST - PORT_RETRY_RANGE - PORT_RANGE_FIRST)
 
         internal fun shouldReannounceStalled(
             userPaused: Boolean,
