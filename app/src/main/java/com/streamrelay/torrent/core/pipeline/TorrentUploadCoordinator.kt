@@ -18,8 +18,10 @@ import java.io.RandomAccessFile
 import java.net.URLConnection
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +31,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -61,8 +62,8 @@ data class PipelineProgress(
  * Key guarantees:
  * - Runs all disk I/O strictly on [Dispatchers.IO].
  * - Triggers chunk 0 immediately at `min(thresholdPercent * fileSize, chunkSize)`.
- * - Uploads up to [maxConcurrentUploads] ready chunks concurrently (default 2) with aggregated
- *   EWMA speed and accurate combined byte progress.
+ * - Uploads up to [maxConcurrentUploads] (or [maxConcurrentUploadsProvider]) ready chunks
+ *   concurrently with aggregated EWMA speed and accurate combined byte progress.
  * - Uses a rolling 2-file priority window and boundary-safe per-file deletion for multi-file
  *   torrents so disk usage stays bounded without breaking shared piece boundaries.
  * - Retries transient Telegram upload failures with exponential backoff / FLOOD_WAIT support.
@@ -74,12 +75,44 @@ class TorrentUploadCoordinator(
     private val torrentTaskDao: TorrentTaskDao,
     private val limitsProvider: suspend () -> TelegramLimits = { TelegramLimits.REGULAR },
     private val clock: () -> Long = System::currentTimeMillis,
-    private val maxConcurrentUploads: Int = DEFAULT_MAX_CONCURRENT_UPLOADS
+    private val maxConcurrentUploads: Int = DEFAULT_MAX_CONCURRENT_UPLOADS,
+    private val maxConcurrentUploadsProvider: (suspend () -> Int)? = null
 ) {
     private val progressMap = MutableStateFlow<Map<String, PipelineProgress>>(emptyMap())
     val progress: StateFlow<Map<String, PipelineProgress>> = progressMap.asStateFlow()
-    // Shared across all active tasks so running two books at once never opens 4 competing uploads.
-    private val globalUploadSemaphore = Semaphore(maxConcurrentUploads.coerceAtLeast(1))
+    // Shared across all active tasks so running two books at once respects the global limit.
+    private val uploadGateMutex = Mutex()
+    private var activeUploads = 0
+    private val uploadWaiters = ArrayDeque<CompletableDeferred<Unit>>()
+    @Volatile
+    private var currentMaxUploads = maxConcurrentUploads.coerceIn(1, MAX_CONCURRENT_UPLOADS)
+
+    private suspend fun acquireUploadSlot() {
+        while (true) {
+            val waiter = uploadGateMutex.withLock {
+                if (activeUploads < currentMaxUploads) {
+                    activeUploads++
+                    return
+                }
+                CompletableDeferred<Unit>().also { uploadWaiters.addLast(it) }
+            }
+            try {
+                waiter.await()
+            } catch (e: CancellationException) {
+                uploadGateMutex.withLock { uploadWaiters.remove(waiter) }
+                throw e
+            }
+        }
+    }
+
+    private suspend fun releaseUploadSlot() {
+        uploadGateMutex.withLock {
+            if (activeUploads > 0) activeUploads--
+            while (uploadWaiters.isNotEmpty()) {
+                uploadWaiters.removeFirst().complete(Unit)
+            }
+        }
+    }
 
     suspend fun run(taskId: String): TorrentPipelineStatus = withContext(Dispatchers.IO) {
         val task = torrentTaskDao.byId(taskId)
@@ -90,6 +123,8 @@ class TorrentUploadCoordinator(
             }
 
         val limits = runCatching { limitsProvider() }.getOrDefault(TelegramLimits.REGULAR)
+        currentMaxUploads = (runCatching { maxConcurrentUploadsProvider?.invoke() }.getOrNull()
+            ?: maxConcurrentUploads).coerceIn(1, MAX_CONCURRENT_UPLOADS)
         val chunkSize = task.chunkSizeBytes.coerceIn(1L, limits.maxFileBytes)
         val selectedIndices = parseSelectedIndices(task.selectedFileIndices)
         val completedChunks = ChunkRef.decodeSet(task.uploadedChunkIndices).toMutableSet()
@@ -205,7 +240,7 @@ class TorrentUploadCoordinator(
                     TAG,
                     "Buffering task=${task.id} file=${firstFile.name} size=${firstFile.sizeBytes}B " +
                         "threshold=${thresholdBytes}B (${task.thresholdPercent}%) chunkSize=${chunkSize}B " +
-                        "concurrency=$maxConcurrentUploads multiFileRolling=$isMultiFileRolling"
+                        "concurrency=$currentMaxUploads multiFileRolling=$isMultiFileRolling"
                 )
                 val bufferedState = torrentEngine.observeState(task.id).first { state ->
                     val contiguous = state.files.firstOrNull { it.index == firstFile.index }?.contiguousBytes ?: 0L
@@ -263,7 +298,6 @@ class TorrentUploadCoordinator(
                 val stateMutex = Mutex()
                 val inFlightBytes = ConcurrentHashMap<ChunkRef, Long>()
                 val inFlightSpeeds = ConcurrentHashMap<ChunkRef, Long>()
-                val uploadSemaphore = globalUploadSemaphore
                 val chunkDir = File(task.saveDir, "$CHUNK_DIR_NAME/${task.id}").apply { mkdirs() }
 
                 // Pre-mark any files that already have all chunks persisted on resume.
@@ -367,7 +401,7 @@ class TorrentUploadCoordinator(
                             val chunkFile = if (isWholeFile) sourceFile else File(chunkDir, partName)
 
                             // Acquire concurrency slot before slicing so disk never buffers excessive temp chunks.
-                            uploadSemaphore.acquire()
+                            acquireUploadSlot()
                             val job = launch {
                                 try {
                                     if (!isWholeFile) {
@@ -437,7 +471,9 @@ class TorrentUploadCoordinator(
                                     if (!isWholeFile && task.deleteChunksAfterUpload) {
                                         chunkFile.delete()
                                     }
-                                    uploadSemaphore.release()
+                                    withContext(NonCancellable) {
+                                        releaseUploadSlot()
+                                    }
                                 }
                             }
                             uploadJobs += job
@@ -722,6 +758,7 @@ class TorrentUploadCoordinator(
         private const val MIN_FREE_SPACE_BUFFER_BYTES = 32L * 1024L * 1024L
         private const val FILE_FOCUS_WINDOW = 2
         const val DEFAULT_MAX_CONCURRENT_UPLOADS = 2
+        const val MAX_CONCURRENT_UPLOADS = 3
 
         data class ChunkRange(val offset: Long, val size: Long)
 

@@ -77,11 +77,13 @@ val appModule = module {
 
     single {
         val telegram = get<TelegramClient>()
+        val prefs = get<AppPreferences>()
         TorrentUploadCoordinator(
             torrentEngine = get(),
             telegramClient = telegram,
             torrentTaskDao = get(),
-            limitsProvider = { runCatching { telegram.getLimits() }.getOrDefault(TelegramLimits.REGULAR) }
+            limitsProvider = { runCatching { telegram.getLimits() }.getOrDefault(TelegramLimits.REGULAR) },
+            maxConcurrentUploadsProvider = { prefs.prefs.first().uploadConcurrency }
         )
     }
 

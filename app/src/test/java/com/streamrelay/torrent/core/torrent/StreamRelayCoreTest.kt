@@ -361,6 +361,108 @@ class StreamRelayCoreTest {
     }
 
     @Test
+    fun `dynamic upload concurrency provider overrides default and serializes uploads at 1`() = runBlocking {
+        val dir = createTempDirectory("sr-serial-test").toFile()
+        try {
+            val file0 = File(dir, "book.bin").apply { writeBytes(ByteArray(150) { it.toByte() }) }
+            val dao = FakeTaskDao(
+                TorrentTaskEntity(
+                    id = "s1",
+                    sourceUri = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+                    isTorrentFile = false,
+                    name = "book",
+                    targetChatId = 1L,
+                    saveDir = dir.absolutePath,
+                    thresholdPercent = 50,
+                    chunkSizeBytes = 50L,
+                    deleteChunksAfterUpload = true,
+                    status = TorrentPipelineStatus.FETCHING_METADATA.name,
+                    createdAt = 1L,
+                    updatedAt = 1L
+                )
+            )
+            val state = MutableStateFlow(
+                TorrentState(
+                    taskId = "s1",
+                    infoHash = "0123456789abcdef0123456789abcdef01234567",
+                    name = "book",
+                    hasMetadata = true,
+                    pieceLength = 50L,
+                    files = listOf(TorrentFileInfo(0, "book.bin", "book.bin", 150L, 0L, 150L, 150L)),
+                    selectedFileIndices = setOf(0),
+                    totalSizeBytes = 150L,
+                    downloadedBytes = 150L,
+                    contiguousBytes = 150L,
+                    isFinished = true
+                )
+            )
+            val engine = object : TorrentEngine {
+                override suspend fun start(request: TorrentRequest) = Unit
+                override suspend fun pause(taskId: String) = Unit
+                override suspend fun resume(taskId: String) = Unit
+                override suspend fun cancel(taskId: String, deleteFiles: Boolean) = Unit
+                override suspend fun selectFiles(taskId: String, indices: Set<Int>) = Unit
+                override suspend fun focusFiles(taskId: String, activeFileIndices: Set<Int>) = Unit
+                override suspend fun releaseFile(taskId: String, fileIndex: Int, deleteFile: Boolean) = Unit
+                override fun observeState(taskId: String): Flow<TorrentState> = state.asStateFlow()
+                override suspend fun resolveFilePath(taskId: String, fileIndex: Int): String = file0.absolutePath
+            }
+
+            val active = AtomicInteger(0)
+            val maxActive = AtomicInteger(0)
+            val nextId = AtomicInteger(1)
+            val telegram = object : TelegramClient {
+                override val authState: StateFlow<TelegramAuthState> = MutableStateFlow(TelegramAuthState.Ready)
+                override suspend fun start(credentials: TelegramCredentials) = Unit
+                override suspend fun submitPhoneNumber(phone: String) = Unit
+                override suspend fun submitCode(code: String) = Unit
+                override suspend fun submitPassword(password: String) = Unit
+                override suspend fun logout() = Unit
+                override suspend fun getLimits(): TelegramLimits = TelegramLimits.REGULAR
+                override suspend fun listPrivateChannels(): List<StorageChannel> = emptyList()
+                override suspend fun createPrivateChannel(title: String): StorageChannel = StorageChannel(1L, title)
+                override fun uploadDocument(
+                    chatId: Long,
+                    localPath: String,
+                    fileName: String,
+                    mimeType: String,
+                    caption: String
+                ): Flow<TelegramUploadEvent> = flow {
+                    val cur = active.incrementAndGet()
+                    maxActive.updateAndGet { maxOf(it, cur) }
+                    try {
+                        val size = File(localPath).length()
+                        val id = nextId.getAndIncrement().toLong()
+                        emit(TelegramUploadEvent.Started(id))
+                        delay(40)
+                        emit(TelegramUploadEvent.Progress(size, size))
+                        emit(TelegramUploadEvent.Completed(RemoteDocument(chatId, id, "rf$id", "uf$id", fileName, mimeType, size, caption)))
+                    } finally {
+                        active.decrementAndGet()
+                    }
+                }
+                override suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument? = null
+                override suspend fun deleteMessages(chatId: Long, messageIds: List<Long>) = Unit
+            }
+
+            val coordinator = TorrentUploadCoordinator(
+                torrentEngine = engine,
+                telegramClient = telegram,
+                torrentTaskDao = dao,
+                maxConcurrentUploads = 2,
+                maxConcurrentUploadsProvider = { 1 }
+            )
+
+            val result = coordinator.run("s1")
+            assertEquals(TorrentPipelineStatus.COMPLETED, result)
+            assertEquals(1, maxActive.get())
+            assertEquals(150L, dao.byId("s1")!!.uploadedBytes)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `classifyTorrentError ignores released files and auto-recovers transient EOF`() {
         assertEquals(
             LibTorrentEngine.TorrentErrorAction.IGNORE_RELEASED,

@@ -83,6 +83,7 @@ fun SettingsDialog(
     onDisconnectSeedr: () -> Unit = {},
     onSaveSeedrAutoDelete: (Boolean) -> Unit = {},
     onRefreshSeedrQuota: () -> Unit = {},
+    onSaveUploadConcurrency: (Int) -> Unit = {},
     onSelectDefaultChat: (Long) -> Unit,
     onRefreshChannels: () -> Unit,
     onCreateChannel: (String) -> Unit,
@@ -316,6 +317,49 @@ fun SettingsDialog(
                             }
                         ) {
                             Text("Create")
+                        }
+                    }
+                }
+            }
+
+            // Telegram Uploads
+            Surface(
+                color = RelayColors.SurfaceCard,
+                border = GlassBorder,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Telegram Upload Concurrency",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RelayColors.TextPrimary
+                    )
+                    Text(
+                        text = "Parallel chunks uploaded at once. Try 1 on free Telegram accounts if uploads burst and pause; 2 or 3 on faster links.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextTertiary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            1 to "1 (Steady)",
+                            2 to "2 (Default)",
+                            3 to "3 (Fast)"
+                        ).forEach { (count, label) ->
+                            RelayPillChip(
+                                label = label,
+                                selected = prefs.uploadConcurrency == count,
+                                onClick = { onSaveUploadConcurrency(count) },
+                                unselectedContainer = RelayColors.SurfaceHigh
+                            )
                         }
                     }
                 }

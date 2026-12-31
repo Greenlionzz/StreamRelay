@@ -18,6 +18,7 @@ data class UserPrefs(
     val defaultChatId: Long? = null,
     val defaultThresholdPercent: Int = TorrentTaskEntity.DEFAULT_THRESHOLD_PERCENT,
     val defaultChunkSizeMb: Int = 50,
+    val uploadConcurrency: Int = DEFAULT_UPLOAD_CONCURRENCY,
     val deleteChunksAfterUpload: Boolean = true,
     val abbBaseUrl: String = DEFAULT_ABB_URL,
     val exttoBaseUrl: String = DEFAULT_EXTTO_URL,
@@ -65,6 +66,9 @@ data class UserPrefs(
         const val DEFAULT_ABB_URL = "https://audiobookbay.lu"
         const val DEFAULT_EXTTO_URL = "https://extto.org"
         const val DEFAULT_COUNTRY = "us"
+        const val DEFAULT_UPLOAD_CONCURRENCY = 2
+        const val MIN_UPLOAD_CONCURRENCY = 1
+        const val MAX_UPLOAD_CONCURRENCY = 3
         const val DEFAULT_SKIP_BACK_SEC = 15
         const val DEFAULT_SKIP_FORWARD_SEC = 30
         const val DEFAULT_AUTO_SLEEP_START_MIN = 22 * 60 + 30
@@ -86,6 +90,8 @@ class AppPreferences(private val context: Context) {
             defaultChatId = data[KEY_DEFAULT_CHAT_ID],
             defaultThresholdPercent = data[KEY_THRESHOLD] ?: TorrentTaskEntity.DEFAULT_THRESHOLD_PERCENT,
             defaultChunkSizeMb = data[KEY_CHUNK_MB] ?: 50,
+            uploadConcurrency = (data[KEY_UPLOAD_CONCURRENCY] ?: UserPrefs.DEFAULT_UPLOAD_CONCURRENCY)
+                .coerceIn(UserPrefs.MIN_UPLOAD_CONCURRENCY, UserPrefs.MAX_UPLOAD_CONCURRENCY),
             deleteChunksAfterUpload = data[KEY_DELETE_CHUNKS] ?: true,
             abbBaseUrl = data[KEY_ABB_URL]?.takeIf { it.isNotBlank() } ?: UserPrefs.DEFAULT_ABB_URL,
             exttoBaseUrl = data[KEY_EXTTO_URL]?.takeIf { it.isNotBlank() } ?: UserPrefs.DEFAULT_EXTTO_URL,
@@ -135,6 +141,15 @@ class AppPreferences(private val context: Context) {
             it[KEY_THRESHOLD] = thresholdPercent.coerceIn(1, 50)
             it[KEY_CHUNK_MB] = chunkSizeMb.coerceIn(10, 2000)
             it[KEY_DELETE_CHUNKS] = deleteChunks
+        }
+    }
+
+    suspend fun saveUploadConcurrency(count: Int) {
+        context.streamRelayStore.edit {
+            it[KEY_UPLOAD_CONCURRENCY] = count.coerceIn(
+                UserPrefs.MIN_UPLOAD_CONCURRENCY,
+                UserPrefs.MAX_UPLOAD_CONCURRENCY
+            )
         }
     }
 
@@ -261,6 +276,7 @@ class AppPreferences(private val context: Context) {
         val KEY_DEFAULT_CHAT_ID = longPreferencesKey("default_chat_id")
         val KEY_THRESHOLD = intPreferencesKey("threshold_percent")
         val KEY_CHUNK_MB = intPreferencesKey("chunk_size_mb")
+        val KEY_UPLOAD_CONCURRENCY = intPreferencesKey("upload_concurrency")
         val KEY_DELETE_CHUNKS = booleanPreferencesKey("delete_chunks")
         val KEY_ABB_URL = stringPreferencesKey("abb_base_url")
         val KEY_EXTTO_URL = stringPreferencesKey("extto_base_url")

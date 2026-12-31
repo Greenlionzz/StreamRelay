@@ -740,6 +740,10 @@ class MainViewModel(
         appPreferences.saveSeedrAutoDelete(enabled)
     }
 
+    fun saveUploadConcurrency(count: Int) = viewModelScope.launch {
+        appPreferences.saveUploadConcurrency(count)
+    }
+
     fun disconnectSeedr() = viewModelScope.launch {
         cancelSeedrDeviceAuth()
         appPreferences.clearSeedrAuth()

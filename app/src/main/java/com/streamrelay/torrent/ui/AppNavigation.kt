@@ -246,6 +246,7 @@ fun StreamRelayAppNav(
             onDisconnectSeedr = mainViewModel::disconnectSeedr,
             onSaveSeedrAutoDelete = mainViewModel::saveSeedrAutoDelete,
             onRefreshSeedrQuota = mainViewModel::refreshSeedrQuota,
+            onSaveUploadConcurrency = mainViewModel::saveUploadConcurrency,
             onSelectDefaultChat = mainViewModel::selectDefaultChat,
             onRefreshChannels = mainViewModel::refreshChannels,
             onCreateChannel = mainViewModel::createPrivateChannel,
