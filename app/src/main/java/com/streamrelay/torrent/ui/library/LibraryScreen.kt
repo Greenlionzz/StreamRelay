@@ -1271,19 +1271,34 @@ internal fun FullScreenNowPlaying(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
                 val current = dragOffsetY.value
-                if (current > 0f && available.y < 0f) {
+                if (current <= 0f) return Offset.Zero
+                // Once the player sheet is already pulled down, keep tracking both directions
+                // smoothly before handing scroll back to inner lists.
+                if (available.y < 0f) {
                     val next = (current + available.y).coerceAtLeast(0f)
                     val consumed = next - current
                     scope.launch { dragOffsetY.snapTo(next) }
                     return Offset(0f, consumed)
                 }
-                if (atTop && available.y > 0f) {
+                if (available.y > 0f) {
                     scope.launch { dragOffsetY.snapTo((current + available.y * 0.9f).coerceAtLeast(0f)) }
                     return Offset(0f, available.y)
                 }
                 return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                // Only pull the player down after inner scrollable panels (Chapters, Tracks,
+                // Bookmarks, Queue, and the outer phone list) have scrolled all the way to the top.
+                if (source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
+                val current = dragOffsetY.value
+                scope.launch { dragOffsetY.snapTo((current + available.y * 0.9f).coerceAtLeast(0f)) }
+                return Offset(0f, available.y)
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
