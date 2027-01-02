@@ -9,6 +9,7 @@ import com.streamrelay.torrent.core.localfile.LocalFileEngine
 import com.streamrelay.torrent.core.pipeline.TorrentUploadCoordinator
 import com.streamrelay.torrent.core.player.ChannelLibrarySync
 import com.streamrelay.torrent.core.player.PlayerController
+import com.streamrelay.torrent.core.player.SharedChunkCache
 import com.streamrelay.torrent.core.rss.RssRepository
 import com.streamrelay.torrent.core.seedr.RoutingTorrentEngine
 import com.streamrelay.torrent.core.seedr.SeedrClient
@@ -61,6 +62,7 @@ val appModule = module {
     single { AppPreferences(androidContext()) }
 
     single<TelegramClient> { TdLibTelegramClient(androidContext()) }
+    single { SharedChunkCache() }
     single { LibTorrentEngine(stateDir = File(androidContext().filesDir, "libtorrent")) }
     single { LocalFileEngine() }
     single { SeedrClient() }

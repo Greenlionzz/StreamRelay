@@ -14,11 +14,14 @@ import com.streamrelay.torrent.core.player.AudioTrack
 import com.streamrelay.torrent.core.player.AudioTrackCodec
 import com.streamrelay.torrent.core.player.ChannelLibrarySync
 import com.streamrelay.torrent.core.player.ChapterCodec
+import com.streamrelay.torrent.core.player.M4bChapterExtractor
 import com.streamrelay.torrent.core.player.PlayerController
 import com.streamrelay.torrent.core.player.PlayerState
+import com.streamrelay.torrent.core.player.SharedChunkCache
 import com.streamrelay.torrent.core.stats.StatsCalculator
 import com.streamrelay.torrent.core.stats.StatsSummary
 import com.streamrelay.torrent.core.sync.GistSyncManager
+import com.streamrelay.torrent.core.telegram.TelegramClient
 import com.streamrelay.torrent.data.local.AppPreferences
 import com.streamrelay.torrent.data.local.AudiobookDao
 import com.streamrelay.torrent.data.local.AudiobookEntity
@@ -67,6 +70,7 @@ data class LibraryUiState(
     val playerState: PlayerState = PlayerState(),
     val isSyncing: Boolean = false,
     val isFetchingChapters: Boolean = false,
+    val isExtractingM4bChapters: Boolean = false,
     val statusMessage: String? = null
 ) {
     val nowPlayingBooks: List<AudiobookEntity>
@@ -119,11 +123,14 @@ class LibraryViewModel(
     private val appPreferences: AppPreferences,
     private val gistSyncManager: GistSyncManager,
     private val audnexusClient: AudnexusClient,
-    private val bookCoverLookup: BookCoverLookup
+    private val bookCoverLookup: BookCoverLookup,
+    private val telegramClient: TelegramClient,
+    private val sharedChunkCache: SharedChunkCache
 ) : ViewModel() {
 
     private val syncing = MutableStateFlow(false)
     private val fetchingChapters = MutableStateFlow(false)
+    private val extractingM4bChapters = MutableStateFlow(false)
     private val message = MutableStateFlow<String?>(null)
 
     private val coreFlow = combine(
@@ -140,9 +147,11 @@ class LibraryViewModel(
         listenEventDao.observeRecent(),
         listeningSessionDao.observeAll(),
         appPreferences.prefs,
-        combine(syncing, fetchingChapters, message) { s, fc, m -> Triple(s, fc, m) }
+        combine(syncing, fetchingChapters, extractingM4bChapters, message) { s, fc, em, m ->
+            FlagsData(s, fc, em, m)
+        }
     ) { events, sessions, prefs, flags ->
-        MetaData(events, sessions, prefs, flags.first, flags.second, flags.third)
+        MetaData(events, sessions, prefs, flags.isSyncing, flags.isFetchingChapters, flags.isExtractingM4b, flags.message)
     }
 
     val state: StateFlow<LibraryUiState> = combine(coreFlow, metaFlow) { core, meta ->
@@ -158,6 +167,7 @@ class LibraryViewModel(
             playerState = core.player,
             isSyncing = meta.isSyncing,
             isFetchingChapters = meta.isFetchingChapters,
+            isExtractingM4bChapters = meta.isExtractingM4b,
             statusMessage = meta.message
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
@@ -170,12 +180,20 @@ class LibraryViewModel(
         val player: PlayerState
     )
 
+    private data class FlagsData(
+        val isSyncing: Boolean,
+        val isFetchingChapters: Boolean,
+        val isExtractingM4b: Boolean,
+        val message: String?
+    )
+
     private data class MetaData(
         val events: List<ListenEventEntity>,
         val sessions: List<com.streamrelay.torrent.data.local.ListeningSessionEntity>,
         val prefs: UserPrefs,
         val isSyncing: Boolean,
         val isFetchingChapters: Boolean,
+        val isExtractingM4b: Boolean,
         val message: String?
     )
 
@@ -342,6 +360,7 @@ class LibraryViewModel(
                 val chapters = audnexusClient.lookupChaptersByAsin(asin, region)
                 if (chapters.isEmpty()) error("No Audnexus chapters found for ASIN $asin.")
                 audiobookDao.updateChapters(book.id, ChapterCodec.encode(chapters))
+                playerController.invalidateBookChaptersIfConnected(book.id)
                 gistSyncManager.scheduleAutoSync()
                 chapters.size
             }.onSuccess { count ->
@@ -353,10 +372,56 @@ class LibraryViewModel(
         }
     }
 
+    /**
+     * Optional on-demand reader for embedded `.m4b` / `.m4a` / `.mp4` chapter markers stored in
+     * Telegram. Reads only MP4 metadata boxes (and tiny text title samples for QuickTime tracks)
+     * without downloading the full audiobook. Leaves existing chapters untouched if none are found.
+     */
+    fun extractM4bChaptersForBook(book: AudiobookEntity) {
+        if (extractingM4bChapters.value || fetchingChapters.value) return
+        val tracks = AudioTrackCodec.decode(book.tracksJson)
+        if (!M4bChapterExtractor.isM4bBook(tracks)) {
+            message.value = "No M4B/MP4 audio track found for \"${book.title}\"."
+            return
+        }
+        viewModelScope.launch {
+            extractingM4bChapters.value = true
+            runCatching {
+                val chapters = withContext(Dispatchers.IO) {
+                    M4bChapterExtractor.extractFromTelegramTracks(
+                        telegramClient = telegramClient,
+                        tracks = tracks,
+                        sharedCache = sharedChunkCache
+                    )
+                }
+                if (chapters.isEmpty()) {
+                    return@runCatching 0
+                }
+                withContext(Dispatchers.IO) {
+                    audiobookDao.updateChapters(book.id, ChapterCodec.encode(chapters))
+                }
+                playerController.invalidateBookChaptersIfConnected(book.id)
+                gistSyncManager.scheduleAutoSync()
+                chapters.size
+            }.onSuccess { count ->
+                message.value = if (count > 0) {
+                    "Loaded $count chapters from M4B file"
+                } else {
+                    "No embedded chapters found in this M4B file"
+                }
+            }.onFailure { err ->
+                message.value = err.message?.let { "M4B chapter read failed: $it" }
+                    ?: "Could not read M4B chapters"
+            }
+            extractingM4bChapters.value = false
+        }
+    }
+
     fun saveChapters(bookId: String, chapters: List<AudioChapter>) {
         viewModelScope.launch(Dispatchers.IO) {
             val cleaned = chapters.sortedWith(compareBy({ it.trackIndex }, { it.startMs }))
             audiobookDao.updateChapters(bookId, ChapterCodec.encode(cleaned))
+            playerController.invalidateBookChaptersIfConnected(bookId)
             gistSyncManager.scheduleAutoSync()
             message.value = "Chapters saved (${cleaned.size})"
         }

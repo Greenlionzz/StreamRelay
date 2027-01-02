@@ -128,6 +128,7 @@ import com.streamrelay.torrent.core.player.AudioTrack
 import com.streamrelay.torrent.core.player.AudioTrackCodec
 import com.streamrelay.torrent.core.player.AudiobookPlaybackService
 import com.streamrelay.torrent.core.player.ChapterCodec
+import com.streamrelay.torrent.core.player.M4bChapterExtractor
 import com.streamrelay.torrent.core.player.PlayerState
 import com.streamrelay.torrent.core.player.SleepTimerLogic
 import com.streamrelay.torrent.data.local.AudiobookEntity
@@ -204,6 +205,7 @@ fun LibraryScreen(
     onJumpToHistoryEvent: (ListenEventEntity) -> Unit = {},
     onClearHistory: () -> Unit = {},
     onFetchChapters: (AudiobookEntity, String?) -> Unit = { _, _ -> },
+    onExtractM4bChapters: (AudiobookEntity) -> Unit = {},
     onSaveChapters: (String, List<AudioChapter>) -> Unit = { _, _ -> },
     onLookupBookInfo: suspend (String, String, String?) -> BookInfoResult? = { _, _, _ -> null },
     onLookupRichMetadata: suspend (String, String) -> List<RichBookMetadata> = { _, _ -> emptyList() },
@@ -397,11 +399,17 @@ fun LibraryScreen(
 
     bookForChapters?.let { target ->
         val latest = state.booksById[target.id] ?: target
+        val hasM4b = remember(latest.tracksJson) {
+            M4bChapterExtractor.isM4bBook(AudioTrackCodec.decode(latest.tracksJson))
+        }
         ChapterEditorSheet(
             book = latest,
             initialChapters = ChapterCodec.decode(latest.chaptersJson),
             isFetching = state.isFetchingChapters,
+            hasM4bTrack = hasM4b,
+            isExtractingM4b = state.isExtractingM4bChapters,
             onFetchAudnexus = { asin -> onFetchChapters(latest, asin) },
+            onExtractM4b = { onExtractM4bChapters(latest) },
             onSave = { chapters -> onSaveChapters(latest.id, chapters) },
             onDismiss = { bookForChapters = null }
         )
@@ -454,6 +462,7 @@ fun LibraryScreen(
             onJumpToHistoryEvent = onJumpToHistoryEvent,
             onClearHistory = onClearHistory,
             onFetchChapters = onFetchChapters,
+            onExtractM4bChapters = onExtractM4bChapters,
             onSaveChapters = onSaveChapters,
             onRemoveFromQueue = onRemoveFromQueue,
             onMoveQueueItem = onMoveQueueItem,
@@ -1248,6 +1257,7 @@ internal fun FullScreenNowPlaying(
     onJumpToHistoryEvent: (ListenEventEntity) -> Unit = {},
     onClearHistory: () -> Unit = {},
     onFetchChapters: (AudiobookEntity, String?) -> Unit = { _, _ -> },
+    onExtractM4bChapters: (AudiobookEntity) -> Unit = {},
     onSaveChapters: (String, List<AudioChapter>) -> Unit = { _, _ -> },
     onRemoveFromQueue: (String) -> Unit = {},
     onMoveQueueItem: (String, Int) -> Unit = { _, _ -> },
@@ -1441,12 +1451,17 @@ internal fun FullScreenNowPlaying(
             )
         }
 
+        val hasM4bTrack = remember(tracks) { M4bChapterExtractor.isM4bBook(tracks) }
+
         if (showChapterEditor && activeBook != null) {
             ChapterEditorSheet(
                 book = activeBook,
                 initialChapters = ChapterCodec.decode(activeBook.chaptersJson),
                 isFetching = state.isFetchingChapters,
+                hasM4bTrack = hasM4bTrack,
+                isExtractingM4b = state.isExtractingM4bChapters,
                 onFetchAudnexus = { asin -> onFetchChapters(activeBook, asin) },
+                onExtractM4b = { onExtractM4bChapters(activeBook) },
                 onSave = { chapters -> onSaveChapters(activeBook.id, chapters) },
                 onDismiss = { showChapterEditor = false }
             )
@@ -1498,6 +1513,8 @@ internal fun FullScreenNowPlaying(
                         tracks = tracks,
                         chapters = richChapters,
                         isFetchingChapters = state.isFetchingChapters,
+                        hasM4bTrack = hasM4bTrack,
+                        isExtractingM4b = state.isExtractingM4bChapters,
                         currentTrackIndex = playerState.currentTrackIndex,
                         currentPositionMs = playerState.positionMs,
                         bookmarks = bookBookmarks,
@@ -1505,6 +1522,7 @@ internal fun FullScreenNowPlaying(
                         onSelectTrack = { idx -> activeBook?.let { onPlayBook(it, idx, 0L) } },
                         onSelectChapter = onJumpToChapter,
                         onFetchChapters = { activeBook?.let { onFetchChapters(it, null) } },
+                        onExtractM4bChapters = { activeBook?.let { onExtractM4bChapters(it) } },
                         onEditChapters = { showChapterEditor = true },
                         onJumpToBookmark = onJumpToBookmark,
                         onDeleteBookmark = onDeleteBookmark,
@@ -1549,6 +1567,8 @@ internal fun FullScreenNowPlaying(
                             tracks = tracks,
                             chapters = richChapters,
                             isFetchingChapters = state.isFetchingChapters,
+                            hasM4bTrack = hasM4bTrack,
+                            isExtractingM4b = state.isExtractingM4bChapters,
                             currentTrackIndex = playerState.currentTrackIndex,
                             currentPositionMs = playerState.positionMs,
                             bookmarks = bookBookmarks,
@@ -1556,6 +1576,7 @@ internal fun FullScreenNowPlaying(
                             onSelectTrack = { idx -> activeBook?.let { onPlayBook(it, idx, 0L) } },
                             onSelectChapter = onJumpToChapter,
                             onFetchChapters = { activeBook?.let { onFetchChapters(it, null) } },
+                            onExtractM4bChapters = { activeBook?.let { onExtractM4bChapters(it) } },
                             onEditChapters = { showChapterEditor = true },
                             onJumpToBookmark = onJumpToBookmark,
                             onDeleteBookmark = onDeleteBookmark,
@@ -1892,6 +1913,8 @@ private fun NowPlayingChaptersPanel(
     tracks: List<AudioTrack>,
     chapters: List<AudioChapter> = emptyList(),
     isFetchingChapters: Boolean = false,
+    hasM4bTrack: Boolean = false,
+    isExtractingM4b: Boolean = false,
     currentTrackIndex: Int,
     currentPositionMs: Long = 0L,
     bookmarks: List<BookmarkEntity>,
@@ -1899,6 +1922,7 @@ private fun NowPlayingChaptersPanel(
     onSelectTrack: (Int) -> Unit,
     onSelectChapter: (AudioChapter) -> Unit = {},
     onFetchChapters: () -> Unit = {},
+    onExtractM4bChapters: () -> Unit = {},
     onEditChapters: () -> Unit = {},
     onJumpToBookmark: (BookmarkEntity) -> Unit,
     onDeleteBookmark: (String) -> Unit,
@@ -1948,13 +1972,29 @@ private fun NowPlayingChaptersPanel(
             when (panelTab) {
                 0 -> {
                     if (activeBook != null) {
+                        val anyBusy = isFetchingChapters || isExtractingM4b
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (hasM4bTrack) {
+                                TextButton(
+                                    enabled = !anyBusy,
+                                    onClick = onExtractM4bChapters,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        if (isExtractingM4b) "Reading M4B…" else "Read M4B",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (anyBusy && !isExtractingM4b) RelayColors.TextTertiary else RelayColors.TextPrimary
+                                    )
+                                }
+                            }
                             TextButton(
-                                enabled = !isFetchingChapters,
+                                enabled = !anyBusy,
                                 onClick = onFetchChapters,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {

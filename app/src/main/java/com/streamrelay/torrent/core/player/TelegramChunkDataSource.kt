@@ -489,9 +489,9 @@ class TelegramChunkDataSource(
 
     class Factory(
         private val telegramClient: TelegramClient,
+        private val sharedCache: SharedChunkCache = SharedChunkCache(),
         private val trackResolver: suspend (bookId: String, fileIndex: Int) -> AudioTrack?
     ) : DataSource.Factory {
-        private val sharedCache = SharedChunkCache()
 
         override fun createDataSource(): DataSource =
             TelegramChunkDataSource(telegramClient, trackResolver, sharedCache)

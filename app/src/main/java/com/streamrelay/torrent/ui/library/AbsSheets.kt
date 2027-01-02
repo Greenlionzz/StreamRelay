@@ -350,7 +350,10 @@ internal fun ChapterEditorSheet(
     book: AudiobookEntity,
     initialChapters: List<AudioChapter>,
     isFetching: Boolean,
+    hasM4bTrack: Boolean = false,
+    isExtractingM4b: Boolean = false,
     onFetchAudnexus: (String?) -> Unit,
+    onExtractM4b: () -> Unit = {},
     onSave: (List<AudioChapter>) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -360,6 +363,7 @@ internal fun ChapterEditorSheet(
             initialChapters.forEach { add(it.title to ChapterCodec.formatMs(it.startMs)) }
         }
     }
+    val anyBusy = isFetching || isExtractingM4b
 
     RelayBottomSheet(onDismiss = onDismiss) {
         Column(
@@ -383,7 +387,7 @@ internal fun ChapterEditorSheet(
                     modifier = Modifier.weight(1f)
                 )
                 FilledTonalButton(
-                    enabled = !isFetching,
+                    enabled = !anyBusy,
                     onClick = { onFetchAudnexus(asinInput.takeIf { it.isNotBlank() }) },
                     shape = CircleShape,
                     colors = ButtonDefaults.filledTonalButtonColors(
@@ -401,6 +405,39 @@ internal fun ChapterEditorSheet(
                     } else {
                         Text("Lookup")
                     }
+                }
+            }
+
+            if (hasM4bTrack) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilledTonalButton(
+                        enabled = !anyBusy,
+                        onClick = onExtractM4b,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = RelayColors.SurfaceHigh,
+                            contentColor = RelayColors.TextPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) {
+                        if (isExtractingM4b) {
+                            CircularProgressIndicator(
+                                color = RelayColors.AmberBright,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Reading M4B chapters…")
+                        } else {
+                            Text("Read chapters from M4B file")
+                        }
+                    }
+                    Text(
+                        text = "Optional — reads embedded markers directly from Telegram (only metadata, not the full file).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RelayColors.TextTertiary,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
             }
 

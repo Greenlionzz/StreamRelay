@@ -64,6 +64,7 @@ import org.koin.android.ext.android.inject
 class AudiobookPlaybackService : MediaLibraryService() {
 
     private val telegramClient: TelegramClient by inject()
+    private val sharedChunkCache: SharedChunkCache by inject()
     private val audiobookDao: AudiobookDao by inject()
     private val collectionDao: CollectionDao by inject()
     private val listenEventDao: ListenEventDao by inject()
@@ -112,7 +113,7 @@ class AudiobookPlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
 
-        val factory = TelegramChunkDataSource.Factory(telegramClient) { bookId, fileIndex ->
+        val factory = TelegramChunkDataSource.Factory(telegramClient, sharedChunkCache) { bookId, fileIndex ->
             val cached = synchronized(trackCache) { trackCache[bookId] }
             val tracks = cached ?: run {
                 val loaded = audiobookDao.byId(bookId)?.let { AudioTrackCodec.decode(it.tracksJson) }.orEmpty()

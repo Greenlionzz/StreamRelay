@@ -362,6 +362,16 @@ class PlayerController(
         scope.launch { appPreferences.setVolumeBoost(next) }
     }
 
+    fun invalidateBookChaptersIfConnected(bookId: String) {
+        val mc = controller ?: return
+        scope.launch(Dispatchers.Main.immediate) {
+            mc.sendCustomCommand(
+                SessionCommand(AudiobookPlaybackService.CMD_INVALIDATE_BOOK, Bundle.EMPTY),
+                Bundle().apply { putString(AudiobookPlaybackService.EXTRA_BOOK_ID, bookId) }
+            )
+        }
+    }
+
     fun clearError() {
         _state.update { it.copy(errorMessage = null, statusNotice = null) }
     }
